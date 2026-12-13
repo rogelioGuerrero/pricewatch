@@ -33,6 +33,9 @@ python -m http.server -d docs 8080    # preview local del PWA (exige correr buil
 - Los `?v=` de los assets, el `VER` y el `CACHE` del SW los deriva
   `build_site` de un hash del contenido (`asset_version`, placeholder
   `__ASSET_V__`) — no hay número de shell que subir a mano
+- La historia de precios vive en Supabase (`price_history`/`product_meta`,
+  copia durable que reconcilia `scripts/history_store.py`); `prices.db`
+  es solo el cache de trabajo del run
 
 ## Migración Appwrite -> Supabase (completada)
 
@@ -43,7 +46,10 @@ python -m http.server -d docs 8080    # preview local del PWA (exige correr buil
 - Esquema: `supabase/migrations/` (aplicado, RLS por dueño;
   `push_subs` solo permite INSERT anónimo)
 - Front: `docs/js/sb_auth.js` (GoTrue REST) + `docs/js/cloud_rows.js`
-  (PostgREST) cableados en `sync.js`/`app.js`; ya no hay SDK vendor
+  (PostgREST) cableados en `sync_*.js`/`app.js`; ya no hay SDK vendor.
+  `sync.js` quedo partido en `sync_outbox.js` (CLOUD/outbox) +
+  `sync_merge.js` (merge/syncAll) + `sync_account.js` (cuenta/UI) —
+  cargados en ese orden comparten el scope lexico global
 - Scripts: `common.py` habla PostgREST con `SUPABASE_URL` +
   `SUPABASE_SERVICE_KEY` (secret en Actions, jamás en el repo)
 - El namespace local usa el UUID de Supabase: la data del namespace

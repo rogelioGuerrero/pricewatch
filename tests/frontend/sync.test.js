@@ -1,6 +1,6 @@
 "use strict";
 // sync.test.js — outbox durable, merge 3-vias y limites de cuenta de
-// sync.js. Regresiones de la auditoria 2026-11-11 + rework:
+// sync_*.js. Regresiones de la auditoria 2026-11-11 + rework:
 // - compra borrada offline que resucitaba por la lectura remota vieja
 // - delete fallido que perdia el reintento y resucitaba la fila
 // - data local subida automaticamente a otra cuenta al loguear

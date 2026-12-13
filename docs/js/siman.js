@@ -1,6 +1,6 @@
 // siman.js - radar Siman (VTEX): vigilias, silenciados, vistos
 // y tarjetas de alerta. Sus ops de nube (mute/seen/watch)
-// las usa tambien sync.js en el merge bidireccional.
+// las usa tambien sync_merge.js en el merge bidireccional.
 
 // ---- Siman (VTEX): radar de ofertas reales por busqueda ----
 // La vigilancia es por busqueda (marca/tipo); el itemId es efimero
@@ -99,7 +99,7 @@ upgradeSimanRules();
 const h16 = s => { let h=5381;
   for (const c of s) h = (h*33 ^ c.charCodeAt(0)) >>> 0;
   return h.toString(36); };
-// las ops de nube pasan por el outbox durable de sync.js: intencion
+// las ops de nube pasan por el outbox durable de sync_outbox.js: intencion
 // persistida antes del request, coalesce por fila, reintento con el
 // mismo op.id. Resuelven true solo si el cambio quedo confirmado
 const muteUp = t => {

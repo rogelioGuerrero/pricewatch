@@ -20,7 +20,9 @@ const INLINE = /<script>([\s\S]*?)<\/script>/.exec(HTML)[1]
   .replaceAll("__ASSET_V__", V);
 const MODS = ["js/storage.js", "js/freshness.js",
               "js/state.js", "js/siman.js",
-              "js/cloud_rows.js", "js/sb_auth.js", "js/sync.js",
+              "js/cloud_rows.js", "js/sb_auth.js",
+              "js/sync_outbox.js", "js/sync_merge.js",
+              "js/sync_account.js",
               "js/render.js", "js/app.js"].map(m => m + "?v=" + V);
 const tick = () => new Promise(r => setImmediate(r));
 const resp = (d, hdrs = {}) => ({ ok: true,

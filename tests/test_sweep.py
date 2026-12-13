@@ -429,3 +429,62 @@ def test_favs_remote_ok_sin_anotacion(capsys, monkeypatch):
                         lambda t, **kw: [{"sku": 123}, {"sku": "ABC"}])
     assert sweep.favs_remote() == {"123", "ABC"}
     assert "::warning title=favs::" not in capsys.readouterr().out
+
+
+# ---------- history_store: reconcile en main() ----------
+
+def _rec_stub(calls):
+    """reconcile stub: graba la llamada, devuelve resumen en cero."""
+    def rec(**kw):
+        calls.append("reconcile")
+        return {"uploaded_days": 0, "uploaded_rows": 0,
+                "restored_days": 0, "restored_rows": 0,
+                "meta_up": 0, "meta_down": 0,
+                "skipped": None, "error": None}
+    return rec
+
+
+def test_main_reconcile_antes_y_despues_de_historia(tmp_path, monkeypatch):
+    """main() llama reconcile ANTES de history_index (un cache frio
+    se repuebla) y DESPUES de record_history (sube el dia de hoy)."""
+    import history_store
+    _main_env(tmp_path, monkeypatch,
+              {"A": prod(800)},
+              prev_products={"A": prod(1000)})
+    calls = []
+    monkeypatch.setattr(history_store, "reconcile", _rec_stub(calls))
+    real_hi = sweep.history_index
+    monkeypatch.setattr(sweep, "history_index",
+                        lambda: (calls.append("history_index"),
+                                 real_hi())[1])
+    real_rh = sweep.record_history
+    monkeypatch.setattr(sweep, "record_history",
+                        lambda *a, **k: (calls.append("record_history"),
+                                         real_rh(*a, **k)))
+    sweep.main()
+    assert calls[0] == "reconcile"
+    assert calls.index("history_index") > calls.index("reconcile")
+    assert calls.index("record_history") < calls.index(
+        "reconcile", calls.index("record_history"))
+    assert calls.count("reconcile") == 2
+
+
+def test_main_dry_no_sincroniza_historia(tmp_path, monkeypatch):
+    """--dry jamas sincroniza: reconcile no se invoca."""
+    import history_store
+    snap_dir = tmp_path / "snapshots"
+    snap_dir.mkdir()
+    for name, price in (("2026-10-13.json", 1000),
+                        ("2026-10-14.json", 800)):
+        (snap_dir / name).write_text(json.dumps(
+            {"date": name[:-5], "synthetic": False,
+             "failed_categories": [], "inherited_count": 0,
+             "products": {"A": prod(price)}}), encoding="utf-8")
+    monkeypatch.setattr(sweep, "SNAP_DIR", str(snap_dir))
+    monkeypatch.setattr(sweep, "EVENTS_LOG", str(tmp_path / "e.jsonl"))
+    monkeypatch.setattr(sweep, "DB_PATH", str(tmp_path / "prices.db"))
+    monkeypatch.setattr(sweep.sys, "argv", ["sweep.py", "--dry"])
+    calls = []
+    monkeypatch.setattr(history_store, "reconcile", _rec_stub(calls))
+    sweep.main()
+    assert calls == []

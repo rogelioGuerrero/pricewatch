@@ -1,5 +1,5 @@
 "use strict";
-// listall.test.js — listAll() de sync.js: adapta las filas del
+// listall.test.js — listAll() de sync_outbox.js: adapta las filas del
 // transporte Supabase {id,data} a objetos planos {id,...data}, propaga
 // errores y devuelve null en lectura obsoleta (jamas lista vacia).
 // La paginacion por cursor vive en el transporte (cloud_rows.test.js).
@@ -7,11 +7,11 @@ const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const { makeCtx, boot, vm } = require("./harness.js");
 
-// evalua solo sync.js (basta para listAll) con CLOUD.rows sustituido
-// por el mock del test — Supabase real jamas se toca
+// evalua solo sync_outbox.js (basta para listAll) con CLOUD.rows
+// sustituido por el mock del test — Supabase real jamas se toca
 function ctxSync(list) {
   const ctx = makeCtx();
-  boot(ctx, ["storage.js", "sync.js"]);
+  boot(ctx, ["storage.js", "sync_outbox.js"]);
   ctx.__list = list;
   vm.runInContext("CLOUD.rows = { list: (t, o) => __list(t, o) }", ctx);
   return ctx;

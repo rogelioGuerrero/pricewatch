@@ -18,7 +18,10 @@ const CORE = ["./", "./index.html", "./manifest.webmanifest",
              "./js/storage.js?v=__ASSET_V__", "./js/freshness.js?v=__ASSET_V__",
              "./js/state.js?v=__ASSET_V__", "./js/siman.js?v=__ASSET_V__",
              "./js/cloud_rows.js?v=__ASSET_V__", "./js/sb_auth.js?v=__ASSET_V__",
-             "./js/sync.js?v=__ASSET_V__", "./js/render.js?v=__ASSET_V__",
+             "./js/sync_outbox.js?v=__ASSET_V__",
+             "./js/sync_merge.js?v=__ASSET_V__",
+             "./js/sync_account.js?v=__ASSET_V__",
+             "./js/render.js?v=__ASSET_V__",
              "./js/app.js?v=__ASSET_V__"];
 
 // esquema del dataset compartido con el bootstrap inline: un payload

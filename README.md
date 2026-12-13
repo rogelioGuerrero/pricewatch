@@ -23,6 +23,10 @@ GitHub Pages                   → publicación como ARTEFACTO de Actions
                                    el bot ya no commitea nada al repo)
 Supabase                       → sync de Mi lista + compras + targets entre
                                    dispositivos (botón "cuenta" en la app)
+                                   + copia durable de la historia de
+                                   precios (price_history/product_meta:
+                                   si el cache de Actions se evicta,
+                                   prices.db se repuebla desde allí)
 ```
 
 Nota: `prices.db`, `siman.db`, los snapshots y los logs de eventos **no

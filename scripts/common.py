@@ -10,6 +10,7 @@ JSONL y el cliente PostgREST de Supabase (schema public del proyecto).
 import json
 import os
 import re
+import sqlite3
 import unicodedata
 from datetime import date, datetime, timedelta, timezone
 
@@ -167,6 +168,32 @@ def gh_summary(line):
             f.write(line + "\n")
     except Exception:
         pass  # el resumen jamas tumba el sweep
+
+
+# ---------------- prices.db (cache de trabajo de Actions) ----------------
+
+# DDL compartido: record_history escribe el snapshot diario y
+# history_store restaura la copia durable de Supabase — una sola
+# definicion para que ambas tablas nunca diverjan de la escritura
+def ensure_prices_table(conn):
+    """Tabla prices (observacion por sku/dia) + indice por fecha."""
+    conn.execute("""CREATE TABLE IF NOT EXISTS prices (
+        sku TEXT, date TEXT, price INT, sign_price INT, saving REAL,
+        in_stock INT, PRIMARY KEY (sku, date))""")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_prices_date "
+                 "ON prices(date)")
+
+
+def ensure_products_table(conn):
+    """Tabla products (meta por sku): catalogo observado + favoritos
+    sembrados por fetch_club_stock."""
+    conn.execute("""CREATE TABLE IF NOT EXISTS products (
+        sku TEXT PRIMARY KEY, title TEXT, brand TEXT, category TEXT,
+        slug TEXT, image TEXT)""")
+    try:
+        conn.execute("ALTER TABLE products ADD COLUMN image TEXT")
+    except sqlite3.OperationalError:
+        pass  # columna ya existe
 
 
 # ---------------- Supabase (PostgREST server-side, service key) ----------------

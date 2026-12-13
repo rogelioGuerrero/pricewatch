@@ -9,7 +9,8 @@ const srcOf = f =>
   fs.readFileSync(path.join(ROOT, "docs", "js", f), "utf8");
 const MODS = ["storage.js", "freshness.js", "state.js", "siman.js",
               "cloud_rows.js", "sb_auth.js",
-              "sync.js", "render.js", "app.js"];
+              "sync_outbox.js", "sync_merge.js", "sync_account.js",
+              "render.js", "app.js"];
 
 const VOID = new Set(("area base br col embed hr img input link meta "
   + "source track wbr").split(" "));

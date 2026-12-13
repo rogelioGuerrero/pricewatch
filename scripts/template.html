@@ -27,7 +27,9 @@
 <link rel="preload" as="script" href="js/siman.js?v=__ASSET_V__">
 <link rel="preload" as="script" href="js/cloud_rows.js?v=__ASSET_V__">
 <link rel="preload" as="script" href="js/sb_auth.js?v=__ASSET_V__">
-<link rel="preload" as="script" href="js/sync.js?v=__ASSET_V__">
+<link rel="preload" as="script" href="js/sync_outbox.js?v=__ASSET_V__">
+<link rel="preload" as="script" href="js/sync_merge.js?v=__ASSET_V__">
+<link rel="preload" as="script" href="js/sync_account.js?v=__ASSET_V__">
 <link rel="preload" as="script" href="js/render.js?v=__ASSET_V__">
 <link rel="preload" as="script" href="js/app.js?v=__ASSET_V__">
 </head>
@@ -318,7 +320,10 @@
     const MODS = ["js/storage.js?v=__ASSET_V__", "js/freshness.js?v=__ASSET_V__",
                   "js/state.js?v=__ASSET_V__", "js/siman.js?v=__ASSET_V__",
                   "js/cloud_rows.js?v=__ASSET_V__", "js/sb_auth.js?v=__ASSET_V__",
-                  "js/sync.js?v=__ASSET_V__", "js/render.js?v=__ASSET_V__",
+                  "js/sync_outbox.js?v=__ASSET_V__",
+                  "js/sync_merge.js?v=__ASSET_V__",
+                  "js/sync_account.js?v=__ASSET_V__",
+                  "js/render.js?v=__ASSET_V__",
                   "js/app.js?v=__ASSET_V__"];
     // los modulos ya vienen precargados via <link rel="preload"> en el
     // head; aqui solo baja data.json y luego se EJECUTAN en orden —

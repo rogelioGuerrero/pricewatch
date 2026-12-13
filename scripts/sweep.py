@@ -18,8 +18,11 @@ import time
 import traceback
 from datetime import datetime, timedelta
 
+import history_store
 import requests
 from common import (
+    ensure_prices_table,
+    ensure_products_table,
     gh_error,
     gh_notice,
     gh_summary,
@@ -378,17 +381,9 @@ def club_stock_diff(date, skus, products):
     return events
 
 
-def _ensure_products_table(conn):
-    """Tabla products (meta por sku): mismo DDL para record_history
-    (snapshot del catalogo) y para la meta de favoritos que siembra
-    fetch_club_stock."""
-    conn.execute("""CREATE TABLE IF NOT EXISTS products (
-        sku TEXT PRIMARY KEY, title TEXT, brand TEXT, category TEXT,
-        slug TEXT, image TEXT)""")
-    try:
-        conn.execute("ALTER TABLE products ADD COLUMN image TEXT")
-    except sqlite3.OperationalError:
-        pass  # columna ya existe
+# el DDL de prices/products vive en common.py (ensure_*_table): lo
+# comparten record_history, fetch_club_stock y la restauracion de
+# history_store — una sola definicion, jamas divergentes
 
 
 def _fav_product_meta(prod, variant):
@@ -434,7 +429,7 @@ def fetch_club_stock(skus, date, favs=None):
                  "ON club_stock(date)")
     conn.execute("""CREATE TABLE IF NOT EXISTS fav_skus (
         sku TEXT PRIMARY KEY, last_seen TEXT)""")
-    _ensure_products_table(conn)
+    ensure_products_table(conn)
     rows, fav_seen, fav_meta = [], [], []
     # cobertura de la lista del usuario: favs pedidos, devueltos por
     # getProduct y con al menos una fila de club SV — el diagnostico
@@ -548,12 +543,8 @@ def record_history(products, date, skip=None):
     'skip' excluye skus heredados de categorias que no respondieron
     (no se observaron hoy: no se fabrica un dato)."""
     conn = sqlite3.connect(DB_PATH)
-    conn.execute("""CREATE TABLE IF NOT EXISTS prices (
-        sku TEXT, date TEXT, price INT, sign_price INT, saving REAL,
-        in_stock INT, PRIMARY KEY (sku, date))""")
-    _ensure_products_table(conn)
-    conn.execute("CREATE INDEX IF NOT EXISTS idx_prices_date "
-                 "ON prices(date)")
+    ensure_prices_table(conn)
+    ensure_products_table(conn)
     items = [(sku, p) for sku, p in products.items()
              if not (skip and sku in skip)]
     conn.executemany(
@@ -567,6 +558,27 @@ def record_history(products, date, skip=None):
           p.get("slug"), p.get("thumb_image")) for sku, p in items])
     conn.commit()
     conn.close()
+
+
+def _history_sync(today):
+    """Copia durable de prices.db en Supabase: jamas tumba el run —
+    reconcile no lanza y aun asi se envuelve en un try de cinturon;
+    el resumen va a anotaciones publicas del run."""
+    try:
+        r = history_store.reconcile(today=today)
+    except Exception as e:
+        r = {"error": f"{type(e).__name__}: {e}"}
+    if r.get("error"):
+        gh_warning("historia", f"sync fallo: {r['error']}")
+    elif r.get("skipped"):
+        gh_notice("historia", f"sync omitido: {r['skipped']}")
+    else:
+        line = (f"historia: subidos {r['uploaded_days']} dias/"
+                f"{r['uploaded_rows']} filas, restaurados "
+                f"{r['restored_days']} dias/{r['restored_rows']} filas, "
+                f"meta +{r['meta_up']}/-{r['meta_down']}")
+        gh_notice("historia", line)
+        gh_summary(f"- {line}")
 
 
 def favs_remote():
@@ -706,6 +718,11 @@ def main():
             print(f"  ! {len(inherited)} productos heredados de "
                   f"{', '.join(sorted(failed))} (no verificados hoy)")
         snap_file = os.path.join(SNAP_DIR, f"{today}.json")
+        # repoblar desde la copia durable ANTES de indexar: un cache
+        # evictado vuelve con la historia real y los eventos se
+        # calculan contra la ultima fecha restaurada (cache frio +
+        # Supabase vacio = primera observacion, sin eventos falsos)
+        _history_sync(today)
         # indice de historia ANTES de grabar hoy (last = ultimo estado previo)
         hist_idx = history_index()
     else:
@@ -780,6 +797,9 @@ def main():
             if club_ev:
                 print(f"Transiciones por club: {len(club_ev)}")
                 append_events(club_ev, today)
+        # el dia de hoy y la meta sembrada por club ya estan en
+        # prices.db: segunda reconciliacion los lleva a la copia durable
+        _history_sync(today)
 
 
 if __name__ == "__main__":
