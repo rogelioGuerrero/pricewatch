@@ -96,7 +96,7 @@ const PWData = (() => {
       && valueCents <= 99999999 ? valueCents : null;
   };
   // Quantity is represented by distinct unit rows, preserving the existing
-  // Appwrite sku/paid/date schema. Callers assign a stable id to EVERY row.
+  // cloud sku/paid/date schema. Callers assign a stable id to EVERY row.
   const purchaseRows = (lines, paidDate, now = today()) => {
     if (!isoDay(paidDate) || paidDate > now || !Array.isArray(lines) || !lines.length)
       throw new Error("Revisa la fecha y los articulos.");

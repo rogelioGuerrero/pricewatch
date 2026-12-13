@@ -34,7 +34,7 @@ test("arranque default: Inicio activo, app cableada hasta el final", () => {
   assert.equal(doc.getElementById("gen").textContent, "29 sep 2026");
   // render lleno el pane: la card del favorito existe en Inicio
   assert.ok(doc.querySelector("#g-ini-favs .card"));
-  // nada de red: ni fetch ni Appwrite se tocaron
+  // nada de red: ni fetch ni Supabase se tocaron
   assert.equal(ctx.__netCalls.length, 0);
 });
 

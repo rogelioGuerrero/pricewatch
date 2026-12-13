@@ -26,8 +26,7 @@ def _aislado(monkeypatch, tmp_path):
                         str(tmp_path / "se.jsonl"))
     for k in ("RESEND_API_KEY", "RESEND_FROM", "RESEND_TO",
               "VAPID_PRIVATE", "VAPID_PUBLIC", "PW_NOTIFY_DRY_RUN",
-              "APPWRITE_API_KEY", "APPWRITE_ENDPOINT",
-              "APPWRITE_PROJECT_ID"):
+              "SUPABASE_URL", "SUPABASE_SERVICE_KEY"):
         monkeypatch.delenv(k, raising=False)
     for c in ("email", "push"):
         notify.DELIVERY[c].update(sent=0, skipped=0, failed=0)

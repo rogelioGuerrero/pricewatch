@@ -1,69 +1,48 @@
-// sync.js - Appwrite: auth, outbox durable de mutaciones y merge
+// sync.js - Supabase: auth, outbox durable de mutaciones y merge
 // bidireccional (favs, compras, watches, mutes, seen, targets) por
 // namespace de cuenta via PWStore.
 
-// ---- sync Appwrite: favs + compras entre dispositivos (opcional) ----
-const AW = {ok:false, user:null};
+// ---- sync Supabase: favs + compras entre dispositivos (opcional) ----
+// La publishable key es publica por diseno (la seguridad la hace RLS,
+// no la llave); el service key JAMAS va en el cliente
+const SB_URL = "https://quqjslcvqkdqgkazkixv.supabase.co";
+const SB_KEY = "sb_publishable_eM0N9hvFn4eQv-AaWpVtIQ_gCMcOx5f";
+const CLOUD = { ok: false, user: null, auth: null, rows: null };
 try {
-  const c = new Appwrite.Client()
-    .setEndpoint("https://sfo.cloud.appwrite.io/v1")
-    .setProject("6ab1922d00020f5a2e99");
-  AW.acc = new Appwrite.Account(c);
-  AW.dbs = new Appwrite.TablesDB(c);
-  AW.ok = true;
-} catch(e) {}
-const AW_DB = "pricewatch", COL_F = "favs", COL_C = "compras";
-// permisos por fila para el dueno LIGADO (PWStore.currentUser). Se
-// computan al ejecutar el request — jamas sintaxis cruda ni un SDK
-// que no esta cargado (offline)
-const docPerms = uid => {
-  if (!uid) return undefined;
-  try { return ["read","update","delete"]
-    .map(p => Appwrite.Permission[p](Appwrite.Role.user(uid))); }
-  catch (_) { return undefined; }
-};
+  if (typeof PWSbAuth !== "undefined"
+      && typeof PWCloudRows !== "undefined") {
+    CLOUD.auth = PWSbAuth.gotrue({ url: SB_URL, publishableKey: SB_KEY });
+    CLOUD.rows = PWCloudRows.supabase({
+      url: SB_URL, publishableKey: SB_KEY,
+      getSession: () => CLOUD.auth.getSession() });
+    CLOUD.ok = true;
+  }
+} catch (e) {}
+const COL_F = "favs", COL_C = "compras";
 // el dueno de una mutacion local es el namespace ligado, no la sesion
 // viva: offline con hint del ultimo uid, la intencion se encola para
 // ESA cuenta y espera a que vuelva a autenticarse
 const boundUid = () => PWStore.currentUser();
-// regla de rowId de Appwrite: <=36 chars, [a-zA-Z0-9._-] y primer
-// caracter alfanumerico. Un id que no la cumple jamas puede existir
-// remoto — tampoco puede ejecutarse la intencion que lo apunta
-const rowIdValid = r => typeof r === "string"
-  && /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,35}$/.test(r);
-// rowId canonico <uid>-<key>; si la llave no cabe en la regla cae a
-// <uid>-<h16(key)> — determinista: el mismo sku mapea igual en todos
-// los dispositivos y create/delete usan siempre el mismo id
-const rowIdOf = key => { const r = `${boundUid()}-${key}`;
-  return rowIdValid(r) ? r : `${boundUid()}-${h16(key)}`; };
+// regla de id de fila Postgres: TEXT, primer caracter alfanumerico,
+// luego [a-zA-Z0-9._-], tope 64 en cliente (la migracion no pone cap
+// de longitud salvo push_subs). Un id que no la cumple jamas puede
+// existir remoto — tampoco puede ejecutarse la intencion que lo apunta
+const rowIdValid = r => typeof r === "string" && r.length <= 64
+  && /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(r);
+// rowId canonico: la llave misma si cabe en la regla (favs/targets
+// = sku, compras = rid), si no h16(key) — determinista, sin prefijo
+// de uid: el dueno vive en la columna user_id de la fila, no en el id
+const rowIdOf = key => rowIdValid(key) ? key : h16(key);
 const favId = sku => rowIdOf(sku);
-// Appwrite corta en 500 filas por request: paginar por cursor sobre el
-// orden estable de $id hasta una pagina corta. Si el cursor no avanza
-// la API esta ignorando cursorAfter — lanzar en vez de devolver una
-// lista muda: el merge la leeria como "borrado remoto" y vaciaria local
-// live: fn opcional () => bool — cuando se pasa, cada pagina se pide
-// solo si el dueno/epoch capturado sigue vigente; si cambio, devuelve
-// null (lectura obsoleta) y NO pide la pagina siguiente
-const listAll = async (tableId, live) => {
-  const rows = [];
-  let cursor = null;
-  for (;;) {
-    if (live && !live()) return null;
-    const queries = [Appwrite.Query.limit(500),
-                     Appwrite.Query.orderAsc("$id")];
-    if (cursor) queries.push(Appwrite.Query.cursorAfter(cursor));
-    const page = (await AW.dbs.listRows({databaseId: AW_DB, tableId,
-                                         queries})).rows;
-    if (live && !live()) return null;   // pagina obsoleta: descartar
-    if (!page.length) return rows;
-    const last = page[page.length - 1].$id;
-    if (!last || last === cursor)
-      throw new Error("listAll: cursor sin avance en " + tableId);
-    rows.push(...page);
-    if (page.length < 500) return rows;
-    cursor = last;
-  }
-};
+// el namespace PWStore usa el UUID del usuario Supabase — distinto del
+// uid Appwrite viejo: la data local de la cuenta anterior NO se migra;
+// el primer login re-hidrata desde la nube (decision, no accidente)
+// filas remotas del transporte: {id, data} -> objeto plano {id, ...data}
+// como espera el merge. null = lectura obsoleta, jamas lista vacia
+const listAll = (tableId, live) =>
+  CLOUD.rows.list(tableId, { isCurrent: live })
+    .then(r => r === null ? null
+      : r.map(d => ({ id: d.id, ...d.data })));
 const ckey = c => `${c.sku}|${c.date||""}|${c.paid}`;
 
 // ---- baseline confirmado + outbox durable ----
@@ -79,7 +58,7 @@ const saveSyncSnap = () => PWStore.write("pw-sync-snap", snapJ);
 // reintentos y el uid fija el dueno de la intencion.
 const OUTBOX = PWStore.read("pw-outbox", [], PWStore.valid.outbox);
 const saveOutbox = () => PWStore.write("pw-outbox", OUTBOX);
-// ops con rowId que Appwrite jamas aceptara (p.ej. >36 chars de un
+// ops con rowId que Postgres jamas aceptara (p.ej. >64 chars de un
 // formato viejo): la forma es valida — no es corrupcion — pero la
 // intencion nunca puede ejecutarse ni existir remota; descartarla al
 // leer no pierde nada. Devuelve cuantas salieron
@@ -167,7 +146,7 @@ const opAck = op => {
 // una fila distinta (compra de otro owner, colision de hash en watch)
 // NUNCA se confirma — se retiene con error para revision
 const rowMatches = (op, d) => {
-  if (!d || d.$id !== op.rowId) return false;
+  if (!d || d.id !== op.rowId) return false;
   const x = op.data || {};
   switch (op.tableId) {
     case "favs":        return d.sku === x.sku;
@@ -183,50 +162,54 @@ const rowMatches = (op, d) => {
 };
 const opVerify = async (op, live) => {
   try {
-    const d = await AW.dbs.getRow({ databaseId: AW_DB,
-      tableId: op.tableId, rowId: op.rowId });
-    return live() ? rowMatches(op, d) : null;
+    const d = await CLOUD.rows.get(op.tableId, op.rowId,
+      { isCurrent: live });
+    return live() ? rowMatches(op, { id: d.id, ...d.data }) : null;
   } catch (e) { return live() ? "unknown" : null; }
 };
 // 404 en delete = ya no existe (logrado). 409 en create = la fila ya
 // estaba: se VERIFICA identidad antes de confirmar (respuesta perdida
 // del request anterior llego igual). 409 en el create dentro de un
 // upsert = la fila existe con otro valor: reintentar el update para
-// llevarla al dato deseado. Kind desconocido lanza — nunca cae a un
+// llevarla al dato deseado. 404 en el update dentro de un upsert = la
+// fila no existe: cae a create (PostgREST PATCH devuelve [] -> el
+// transporte lanza 404). Kind desconocido lanza — nunca cae a un
 // request implicito. Antes de CADA request y despues de CADA await se
 // re-verifica live(): un vuelo del dueno viejo jamas emite otro
-// request (getRow, retry, fallback create) bajo la sesion nueva
+// request (get, retry, fallback create) bajo la sesion nueva
 const opRun = async (op, live) => {
-  const a = { databaseId: AW_DB, tableId: op.tableId, rowId: op.rowId };
+  const opts = { isCurrent: live };
   const stale = () => { const e = new Error("vuelo obsoleto");
                         e.stale = true; throw e; };
   try {
     if (op.kind === "create") {
-      const r = await AW.dbs.createRow({ ...a, data: op.data,
-        permissions: docPerms(op.uid) });
+      const r = await CLOUD.rows.create(op.tableId, op.rowId,
+        op.data, opts);
       if (!live()) stale();
       return r;
     }
     if (op.kind === "update") {
-      const r = await AW.dbs.updateRow({ ...a, data: op.data });
+      const r = await CLOUD.rows.update(op.tableId, op.rowId,
+        op.data, opts);
       if (!live()) stale();
       return r;
     }
     if (op.kind === "upsert") {
       let r;
-      try { r = await AW.dbs.updateRow({ ...a, data: op.data }); }
+      try { r = await CLOUD.rows.update(op.tableId, op.rowId,
+        op.data, opts); }
       catch (e) {
         if (!live()) stale();
         if (e && e.code === 404) {
-          r = await AW.dbs.createRow({ ...a, data: op.data,
-            permissions: docPerms(op.uid) });
+          r = await CLOUD.rows.create(op.tableId, op.rowId,
+            op.data, opts);
         } else throw e;
       }
       if (!live()) stale();
       return r;
     }
     if (op.kind === "delete") {
-      const r = await AW.dbs.deleteRow(a);
+      const r = await CLOUD.rows.remove(op.tableId, op.rowId, opts);
       if (!live()) stale();
       return r;
     }
@@ -236,17 +219,18 @@ const opRun = async (op, live) => {
     if (!live()) stale();        // fallo obsoleto: no seguir requests
     if (e && e.code === 404 && op.kind === "delete") return {};
     if (e && e.code === 409 && op.kind === "upsert") {
-      const r = await AW.dbs.updateRow({ ...a, data: op.data });
+      const r = await CLOUD.rows.update(op.tableId, op.rowId,
+        op.data, opts);
       if (!live()) stale();
       return r;
     }
     if (e && e.code === 409 && op.kind === "create") {
       const v = await opVerify(op, live);
-      if (v === null) stale();   // cuenta cambio durante getRow
+      if (v === null) stale();   // cuenta cambio durante el get
       if (v === true) return {};
-      if (v === "unknown") {     // getRow ilegible: un reintento
-        const r = await AW.dbs.createRow({ ...a, data: op.data,
-          permissions: docPerms(op.uid) });
+      if (v === "unknown") {     // fila ilegible: un reintento
+        const r = await CLOUD.rows.create(op.tableId, op.rowId,
+          op.data, opts);
         if (!live()) stale();
         return r;
       }
@@ -260,10 +244,10 @@ const opRun = async (op, live) => {
 // ni errores, y el loop corta sin mandar mas requests del dueno viejo.
 // La intencion persiste en el outbox de SU namespace y se reintenta
 // (idempotente) cuando esa cuenta vuelva
-const liveOwner = () => AW.user && AW.user.$id;
+const liveOwner = () => CLOUD.user && CLOUD.user.id;
 const flushKey = () => (liveOwner() || "-") + "|" + PWStore.currentEpoch();
-// guard completo: el dueno de AW.user y el de PWStore deben coincidir
-// (un estado AW=userA + namespace B jamas es "vigente")
+// guard completo: el dueno de CLOUD.user y el de PWStore deben coincidir
+// (un estado CLOUD=userA + namespace B jamas es "vigente")
 const ownedKey = key => key === flushKey()
   && !!liveOwner() && liveOwner() === PWStore.currentUser();
 const _flushBody = async key => {
@@ -288,8 +272,9 @@ const _flushBody = async key => {
       if (e && e.stale) continue;   // vuelo obsoleto: sale arriba,
                                     // sin tocar intentos ni estado
       if (!mine()) continue;
-      // 400/422 = validacion de Appwrite: deterministico, el reintento
-      // jamas pasaria — sale de la cola sin confirmar ni tocar snap
+      // 400/422 = validacion deterministica (tambien los CHECK de
+      // Postgres llegan como 400 via PostgREST): el reintento jamas
+      // pasaria — sale de la cola sin confirmar ni tocar snap
       if (e && (e.code === 400 || e.code === 422)) {
         const i = OUTBOX.indexOf(op);
         if (i >= 0) OUTBOX.splice(i, 1);
@@ -320,11 +305,10 @@ const opFlush = () => {
   p.then(done, done);
   return p;
 };
-const ridOf = () => {
-  try { return Appwrite.ID.unique(); }
-  catch (_) { return "loc-" + Date.now().toString(36)
-      + Math.random().toString(36).slice(2, 8); }
-};
+// rid propio de compra: 'r' + timestamp base36 + aleatorio base36 —
+// cumple la regla de id (alfanumerico inicial, <=64) sin SDK
+const ridOf = () => "r" + Date.now().toString(36)
+  + Math.random().toString(36).slice(2, 10);
 
 // ---- helpers de dominio: encolan y disparan flush si hay sesion.
 // Resuelven confirmado/pendiente; una falla NUNCA pierde la
@@ -350,7 +334,7 @@ const favDown = sku => {
 // (op.key, rowId, snap) — dos compras identicas de sku/precio/fecha
 // son filas distintas; el tuple ckey solo migra data vieja. Si la
 // respuesta se pierde, el reintento reusa la misma fila (409 se
-// verifica y confirma) — jamas una segunda ID.unique por reintento
+// verifica y confirma) — jamas un segundo rid por reintento
 const compraUp = c => {
   if (!c || c.sku == null || !(c.paid > 0))
     return Promise.resolve({ $id: null, pending: false });
@@ -446,7 +430,7 @@ const mergeKeyed = (r, sk, A) => {
 // nuevo dueno se encadena tras la vieja — nunca se confunden
 let _syncing = null;         // {key, promise}
 async function syncAll(){
-  if (!AW.user) return false;
+  if (!CLOUD.user) return false;
   // congelado por corrupcion local: el estado de este namespace no
   // se leyo completo — reportar en vez de fingir una corrida
   if (PWStore.corruptBlocking()) {
@@ -513,17 +497,17 @@ async function _syncBody(key) {
         // para revision (nunca "sincronizado"); 0 -> tuple muerto:
         // las compras con rid de ese tuple son ESA fila borrada, las
         // sin rid conservan la llave tuple
-        const rids = new Set(Rc.r.map(d => d.$id));
+        const rids = new Set(Rc.r.map(d => d.id));
         const snapIds = new Set(), skipRows = new Set(),
               protectedKeys = new Set();
         let ambiguous = false;
         for (const k of new Set(snapJ.compras || [])) {
           if (rids.has(k)) { snapIds.add(k); continue; }
           const m = Rc.r.filter(d => ckey(d) === k);
-          if (m.length === 1) snapIds.add(m[0].$id);
+          if (m.length === 1) snapIds.add(m[0].id);
           else if (m.length > 1) {
             snapIds.add(k); protectedKeys.add(k); ambiguous = true;
-            m.forEach(d => skipRows.add(d.$id));
+            m.forEach(d => skipRows.add(d.id));
           } else {
             const l = COMPRAS.filter(c => ckey(c) === k && c.rid);
             l.length ? l.forEach(c => snapIds.add(c.rid))
@@ -540,13 +524,13 @@ async function _syncBody(key) {
           const ck2 = ckey(d);
           if (Rc.r.filter(x => ckey(x) === ck2).length !== 1) continue;
           const loc = COMPRAS.filter(c => !c.rid && ckey(c) === ck2);
-          if (loc.length === 1) loc[0].rid = d.$id;
+          if (loc.length === 1) loc[0].rid = d.id;
         }
         const cid = c => c.rid || ckey(c);
         mergeKeyed(Rc.r, "compras", {
           table: COL_C, snap: snapIds, skip: skipRows,
           protected: protectedKeys,
-          remoteKey: d => d.$id,
+          remoteKey: d => d.id,
           localKeys: () => COMPRAS.map(cid),
           localHas: k => COMPRAS.some(c => cid(c) === k),
           // borrar UNA copia: con unidades identicas una baja remota
@@ -559,7 +543,7 @@ async function _syncBody(key) {
           upOp: k => { const c = COMPRAS.find(x => cid(x) === k);
                        if (c) compraUp(c); },
           importRow: d => COMPRAS.push({ sku: d.sku, paid: d.paid,
-            date: d.date, rid: d.$id }),
+            date: d.date, rid: d.id }),
         });
       } else bad("compras", Rc);
       if (Rw.ok) mergeKeyed(Rw.r, "watch", {
@@ -749,7 +733,7 @@ const guestHasData = () =>
          : v && typeof v === "object" && Object.keys(v).length > 0;
   });
 const importGuest = () => {
-  if (!AW.user) return 0;
+  if (!CLOUD.user) return 0;
   let n = 0;
   const g = (k, f, v) => PWStore.readAs(null, k, f, v);
   g("pw-favs", [], PWStore.valid.strList)
@@ -817,7 +801,6 @@ const recoverNS = async () => {
   // se interpreta como borrado y lo local se re-publica integro
   PWStore.write("pw-sync-snap", {});
   for (const k in snapJ) delete snapJ[k];
-  const uid = PWStore.currentUser();
   [...FAV].forEach(s =>
     opEnqueue({ tableId: COL_F, rowId: rowIdOf(s),
       kind: "create", key: s, data: { sku: s } }));
@@ -832,17 +815,17 @@ const recoverNS = async () => {
       kind: "upsert", key: s, data: { sku: s, target: TARGETS[s] } });
   SWATCH.forEach(w =>
     opEnqueue({ tableId: "siman_watch",
-      rowId: `${uid}-${h16(w.q + "|" + (w.talla || ""))}`,
+      rowId: rowIdOf(w.q + "|" + (w.talla || "")),
       kind: "upsert", key: w.q + "|" + (w.talla || ""),
       data: { q: w.q, talla: w.talla || "",
         filtro: (w.solo || []).join(",") } }));
   [...SMUTE].forEach(t =>
     opEnqueue({ tableId: "siman_muted",
-      rowId: `${uid}-${h16(t)}`, kind: "create", key: t,
+      rowId: rowIdOf(t), kind: "create", key: t,
       data: { tkey: t } }));
   for (const r in SSEEN)
     opEnqueue({ tableId: "siman_seen",
-      rowId: `${uid}-${h16(r)}`, kind: "upsert", key: r,
+      rowId: rowIdOf(r), kind: "upsert", key: r,
       data: { tkey: r, price: SSEEN[r] } });
   saveCompras();   // rids nuevos asignados arriba quedan persistidos
   const ok = await syncAll().catch(() => false);
@@ -857,8 +840,8 @@ const lgMsg = t => document.getElementById("lg-msg").textContent = t;
 const syncLine = () => {
   if (!PWStore.status().persisted)
     return "Tus datos no se guardarán al cerrar la app";
-  if (!AW.user)
-    return AW.ok && (FAV.size || SWATCH.length)
+  if (!CLOUD.user)
+    return CLOUD.ok && (FAV.size || SWATCH.length)
       ? "Sin sesión: tus datos solo están en este teléfono" : "";
   const p = OUTBOX.length;
   if (SYNC.state === "syncing") return "sincronizando…";
@@ -868,18 +851,18 @@ const syncLine = () => {
   return "";
 };
 function paintAcct(){
-  if (!AW.ok) return;
+  if (!CLOUD.ok) return;
   acctBtn.style.display = "";
-  acctBtn.textContent = AW.user ? "☁ " + AW.user.email : "cuenta";
-  document.getElementById("lg-form").style.display = AW.user ? "none" : "";
-  document.getElementById("lg-out").style.display = AW.user ? "" : "none";
-  if (AW.user)
-    document.getElementById("lg-who").textContent = AW.user.email;
+  acctBtn.textContent = CLOUD.user ? "☁ " + CLOUD.user.email : "cuenta";
+  document.getElementById("lg-form").style.display = CLOUD.user ? "none" : "";
+  document.getElementById("lg-out").style.display = CLOUD.user ? "" : "none";
+  if (CLOUD.user)
+    document.getElementById("lg-who").textContent = CLOUD.user.email;
   const ss = document.getElementById("sync-status");
   if (ss) ss.textContent = syncLine();
   const imp = document.getElementById("lg-import");
   if (imp)
-    imp.style.display = (AW.user && guestHasData()) ? "" : "none";
+    imp.style.display = (CLOUD.user && guestHasData()) ? "" : "none";
 }
 acctBtn.onclick = () => {
   lgMsg(""); paintAcct(); lgDlg.showModal();
@@ -894,9 +877,10 @@ document.getElementById("lg-in").onclick = () => doAuth(false);
 document.getElementById("lg-up").onclick = () => doAuth(true);
 document.getElementById("lg-off").onclick = async () => {
   // solo reportar exito si la sesion remota quedo cerrada de verdad
-  try { await AW.acc.deleteSession("current"); }
+  // (2xx del servidor, o 401/403 = ya era invalida alla)
+  try { await CLOUD.auth.signOut(); }
   catch (e) { return lgMsg("no se pudo cerrar la sesión — reintenta"); }
-  AW.user = null;
+  CLOUD.user = null;
   PWStore.activate(null);   // a guest: sus datos quedan intactos
   hydrateNS(); paintAcct();
   lgMsg("sesión cerrada — los datos quedan en este dispositivo");
@@ -919,20 +903,27 @@ async function doAuth(reg){
   if (!em || !pw) return lgMsg("falta correo o contraseña");
   lgMsg("…");
   try {
-    if (reg) await AW.acc.create({userId: Appwrite.ID.unique(),
-                                  email: em, password: pw});
-    try { await AW.acc.deleteSession("current"); } catch(e) {}
-    await AW.acc.createEmailPasswordSession({email: em, password: pw});
-    AW.user = await AW.acc.get();
+    let s;
+    if (reg) {
+      const up = await CLOUD.auth.signUp(em, pw);
+      // signup sin sesion = GoTrue pide confirmar el correo antes
+      // de entrar: confesarlo en vez de fingir un login
+      if (up.confirmEmail)
+        return lgMsg("revisa tu correo para confirmar la cuenta");
+      s = up.session;
+    }
+    if (!s) s = await CLOUD.auth.signIn(em, pw);
+    CLOUD.user = { id: s.userId, email: s.email || em };
     // ligar el namespace de la cuenta ANTES de cualquier merge — la
     // data guest jamas se sube sola; solo por 'Importar datos…'
-    PWStore.activate(AW.user.$id);
+    PWStore.activate(s.userId);
     hydrateNS();
     lgMsg("sincronizando…");
     await syncAll();
     lgDlg.close();
   } catch(e) {
-    lgMsg(e.code === 401 ? "correo o contraseña incorrectos"
-                         : String(e.message||"error").slice(0,140));
+    lgMsg(e.code === 400 || e.code === 401 || e.code === 422
+      ? "correo o contraseña incorrectos"
+      : String(e.message||"error").slice(0,140));
   }
 }

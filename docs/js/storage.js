@@ -70,7 +70,7 @@ const PWStore = (() => {
   };
 
   // hint de la ultima cuenta ligada: offline arranca con SU
-  // namespace — sus datos siguen usables aunque Appwrite no responda
+  // namespace — sus datos siguen usables aunque la nube no responda
   const HINT = "pw-uid-hint";
   const activate = u => {
     u = u || null;

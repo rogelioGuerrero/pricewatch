@@ -16,8 +16,7 @@ EMAIL (digest consultable): solo si hubo eventos hoy o hits de lista.
 Env:
   RESEND_API_KEY, RESEND_FROM, RESEND_TO      — email via Resend
   VAPID_PUBLIC, VAPID_PRIVATE                 — web push
-  APPWRITE_ENDPOINT, APPWRITE_PROJECT_ID, APPWRITE_API_KEY
-                                              — favs/compras/push_subs
+  SUPABASE_URL, SUPABASE_SERVICE_KEY          — favs/compras/push_subs
   SITE_URL                                    — links del digest
 """
 
@@ -36,12 +35,12 @@ from datetime import date, datetime
 
 import requests
 from common import (
-    aw_request,
-    aw_rows,
-    aw_tables,
-    ensure_table,
     hamming,
     read_events,
+    sb_delete,
+    sb_env,
+    sb_request,
+    sb_rows,
     talla_hit,
     tkey,
     today_sv,
@@ -56,10 +55,7 @@ SIMAN_LOG = os.path.join(DATA, "siman_events.jsonl")
 DB = os.path.join(DATA, "prices.db")
 SIMAN_DB = os.path.join(DATA, "siman.db")
 
-AW_EP = os.environ.get("APPWRITE_ENDPOINT", "").rstrip("/")
-AW_PID = os.environ.get("APPWRITE_PROJECT_ID", "")
-AW_KEY = os.environ.get("APPWRITE_API_KEY", "")
-AW_DB = "pricewatch"
+SB_URL, SB_KEY = sb_env()
 
 SITE = os.environ.get("SITE_URL",
                       "https://rogelioguerrero.github.io/pricewatch/")
@@ -77,42 +73,22 @@ def money(c):
     return "—" if c is None else f"${c / 100:.2f}"
 
 
-# ---------------- Appwrite (server-side, API key) ----------------
+# ---------------- Supabase (server-side, service key) ----------------
 
 UA = {"User-Agent": "PriceWatch-Notify/1.0 (+github-actions)"}
 
 
-def aw(method, path, body=None):
-    """Request Appwrite -> (json, status). Wrapper fino de common."""
-    return aw_request(method, path, body)
+def sb_health():
+    """True si PostgREST responde (Supabase Free pausa el proyecto por
+    inactividad: un GET barato a favs basta para detectarlo)."""
+    _, code = sb_request("GET", "favs",
+                         params={"select": "id", "limit": "1"})
+    return code == 200
 
 
-def aw_health():
-    """(caido, ids_de_tablas): el GET de tablas ya devuelve la lista —
-    reusarla ahorra un GET por tabla a los ensure_*_table."""
-    return aw_tables()
-
-
-# consola del proyecto (region va embebida en el endpoint: sfo.cloud...)
-AW_CONSOLE = ("https://cloud.appwrite.io/console/project-"
-              + AW_EP.split("//")[-1].split(".")[0] + "-" + AW_PID)
-
-
-def ensure_push_table(known=None):
-    """Crea push_subs si falta — el correo/digest no depende de ella."""
-    ensure_table("push_subs", known)
-
-
-def ensure_targets_table(known=None):
-    """Crea targets si falta — el sync del PWA escribe directo ahi."""
-    ensure_table("targets", known)
-
-
-def ensure_siman_tables(known=None):
-    """Crea siman_watch/muted/seen si faltan — el sync del PWA las usa
-    directo desde el navegador; sin ellas el sync pegaba 404 en loop."""
-    for t in ("siman_watch", "siman_muted", "siman_seen"):
-        ensure_table(t, known)
+# dashboard del proyecto — el enlace del aviso "Supabase no respondio"
+SB_CONSOLE = ("https://supabase.com/dashboard/project/"
+              "quqjslcvqkdqgkazkixv")
 
 
 # ---------------- datos ----------------
@@ -298,10 +274,10 @@ def siman_gangas(events, sitems=None, *, strict=False):
     no se puede comprar (variante agotada u otra talla)."""
     if sitems is None:
         sitems = siman_items()
-    muted_rows = (aw_rows("siman_muted", strict=True) if strict
-                  else aw_rows("siman_muted"))
-    seen_rows = (aw_rows("siman_seen", strict=True) if strict
-                 else aw_rows("siman_seen"))
+    muted_rows = (sb_rows("siman_muted", strict=True) if strict
+                  else sb_rows("siman_muted"))
+    seen_rows = (sb_rows("siman_seen", strict=True) if strict
+                 else sb_rows("siman_seen"))
     muted = {r["tkey"] for r in muted_rows}
     seen = {r["tkey"]: r["price"] for r in seen_rows}
 
@@ -424,11 +400,10 @@ def send_push(subs, payload):
         except WebPushException as e:
             code = getattr(e.response, "status_code", 0)
             if code in (404, 410):       # endpoint muerto: podar
-                aw("DELETE", f"/tablesdb/{AW_DB}/tables/push_subs"
-                             f"/rows/{s['$id']}")
+                sb_delete("push_subs", s["id"])
                 DELIVERY["push"]["skipped"] += 1
                 continue
-            print(f"  ! push {s['$id']}: HTTP {code}")
+            print(f"  ! push {s['id']}: HTTP {code}")
             DELIVERY["push"]["failed"] += 1
         except Exception:
             print("  ! push: request or receipt failed")
@@ -655,7 +630,7 @@ def ver_todas(n, tab, txt):
 
 
 def digest_html(day, counts, a, gangas, silent, siman, cat, sitems,
-                indice, near_tgt, aw_down=False):
+                indice, near_tgt, sb_down=False):
     S = []
     # preheader: lo que la bandeja muestra junto al asunto
     pre = []
@@ -670,12 +645,12 @@ def digest_html(day, counts, a, gangas, silent, siman, cat, sitems,
         pre.append(f"{len(siman)} ganga Siman")
     S.append("<div style='display:none;max-height:0;overflow:hidden;"
              "mso-hide:all'>" + hesc(" · ".join(pre)) + "</div>")
-    if aw_down:
-        S.append(sec("⚠ Appwrite no respondió",
-            "<p>La base puede estar pausada por inactividad (free tier): "
-            "la sincronización de tu cuenta está inactiva hasta "
-            f"reactivarla. <a href='{AW_CONSOLE}'>Abrir consola Appwrite "
-            "→ reactivar proyecto</a></p>", "#b91c1c"))
+    if sb_down:
+        S.append(sec("⚠ Supabase no respondió",
+            "<p>El proyecto puede estar pausado por inactividad (free "
+            "tier): la sincronización de tu cuenta está inactiva hasta "
+            f"reactivarlo. <a href='{SB_CONSOLE}'>Abrir dashboard "
+            "Supabase → restore project</a></p>", "#b91c1c"))
     idx = (f" · la tienda hoy: <b>{indice:+.1f}%</b> mediano"
            if indice is not None else "")
     S.append(f"<p style='color:#666;margin-top:0;font-size:13px'>{day} — "
@@ -766,20 +741,23 @@ def main():
     events = load_events(EVENTS_LOG)
     sevents = load_events(SIMAN_LOG)
     cat, indice = catalog_state()
-    aw_down, aw_tables = aw_health()
-    if aw_down:
-        print("  ! Appwrite no responde — DB posiblemente pausada "
+    # un GET barato primero: si Supabase esta caido (o pausado por
+    # inactividad en Free) las lecturas strict abajo jamas pasarian —
+    # mejor seguir con listas vacias y mandar el digest con el aviso,
+    # que ES el evento del dia
+    sb_down = bool(SB_KEY) and not sb_health()
+    if sb_down:
+        print("  ! Supabase no responde — proyecto posiblemente pausado "
               "por inactividad")
-    favs = [r["sku"] for r in aw_rows("favs", strict=True)] if AW_KEY else []
+    sb_ok = bool(SB_KEY) and not sb_down
+    favs = [r["sku"] for r in sb_rows("favs", strict=True)] if sb_ok else []
     tgts = {}
-    if AW_KEY:
-        ensure_targets_table(aw_tables)
-        ensure_siman_tables(aw_tables)
+    if sb_ok:
         tgts = {str(r["sku"]): r["target"]
-                for r in aw_rows("targets", strict=True)
+                for r in sb_rows("targets", strict=True)
                 if r.get("sku") and r.get("target")}
     paid, paid_d = {}, {}
-    for r in aw_rows("compras", strict=True) if AW_KEY else []:
+    for r in sb_rows("compras", strict=True) if sb_ok else []:
         if r.get("paid") and r.get("date", "") >= paid_d.get(r["sku"], ""):
             paid[r["sku"]], paid_d[r["sku"]] = r["paid"], r.get("date", "")
 
@@ -787,7 +765,7 @@ def main():
     sitems = siman_items()          # foto/link/avail de cada itemId
     # sitems ya cargado: el filtro de gangas lo usa para no alertar
     # variantes agotadas ni tallas ajenas al watch
-    siman = siman_gangas(sevents, sitems, strict=bool(AW_KEY))
+    siman = siman_gangas(sevents, sitems, strict=sb_ok)
     # "casi en objetivo": a <=5% de cruzar el target — anticipa el aviso
     # de mañana en vez de solo reportar los que ya cruzaron
     near_tgt = [{"sku": s, "title": cat[s]["title"], "price": cat[s]["price"],
@@ -820,28 +798,27 @@ def main():
         push_items.append(f"{e['title'][:30]} {e['pct']}% silenciosa")
     if siman:
         push_items.append(f"{len(siman)} ganga Siman")
-    if push_items and AW_KEY:
-        ensure_push_table(aw_tables)
-        subs = aw_rows("push_subs", strict=True)
+    if push_items and sb_ok:
+        subs = sb_rows("push_subs", strict=True)
         print(f"  push -> {len(subs)} subs: {' · '.join(push_items)}")
         send_push(subs, {"title": "PriceWatch",
                          "body": " · ".join(push_items)[:170],
                          "url": SITE + "?tab=favs" if a["fav_drop"]
                                else SITE + "?tab=ofertas"})
     elif push_items:
-        print("  push: hay alertas pero sin credenciales Appwrite")
+        print("  push: hay alertas pero sin credenciales Supabase")
     else:
         print("  push: nada urgente — silencio")
 
-    # ---- email: solo si pasó algo (o si Appwrite cayo: esa alerta
+    # ---- email: solo si pasó algo (o si Supabase cayo: esa alerta
     # ES el evento — en un dia quieto nadie se enteraria) ----
-    if not events and not siman and not aw_down:
+    if not events and not siman and not sb_down:
         print("  email: día sin eventos — no se envía")
         return
     n_urg = len(a["fav_drain"]) + len(a["fav_clubout"])
     headline = []
-    if aw_down:
-        headline.append("⚠ Appwrite caído")
+    if sb_down:
+        headline.append("⚠ Supabase caído")
     if n_urg:
         headline.append(f"{n_urg} de tu lista se agotan")
     if a["drops"]:
@@ -862,12 +839,12 @@ def main():
               "salio_del_catalogo": "salieron", "regreso": "regresaron"}
     cnt = {pretty[k]: v for k, v in counts.items() if k in pretty}
     html = digest_html(TODAY, cnt, a, a["drops"], silent, siman, cat,
-                       sitems, indice, near_tgt, aw_down)
+                       sitems, indice, near_tgt, sb_down)
     # fallback texto plano: mismas secciones para clientes sin HTML
     lines = [f"PriceWatch {TODAY}", ""]
-    if aw_down:
-        lines.insert(0, "!! Appwrite no responde — reactivala: "
-                        + AW_CONSOLE + "\n")
+    if sb_down:
+        lines.insert(0, "!! Supabase no responde — reactivarlo: "
+                        + SB_CONSOLE + "\n")
     for e in a["fav_drain"]:
         lines.append(f"!! {e['title'][:50]} se agota en "
                      + ", ".join(c for c, _ in e["clubs"]))

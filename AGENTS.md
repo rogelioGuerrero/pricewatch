@@ -1,7 +1,7 @@
 # PriceWatch SV — notas para agentes
 
 Monitor de precios PriceSmart SV + Siman. Serverless: GitHub Actions +
-SQLite en cache + GitHub Pages + Appwrite (solo datos de usuario).
+SQLite en cache + GitHub Pages + Supabase (solo datos de usuario).
 
 ## Comandos
 
@@ -33,6 +33,22 @@ python -m http.server -d docs 8080    # preview local del PWA (exige correr buil
 - Los `?v=` de los assets, el `VER` y el `CACHE` del SW los deriva
   `build_site` de un hash del contenido (`asset_version`, placeholder
   `__ASSET_V__`) — no hay número de shell que subir a mano
+
+## Migración Appwrite -> Supabase (completada)
+
+- Proyecto Supabase dedicado: ref `quqjslcvqkdqgkazkixv`, URL
+  `https://quqjslcvqkdqgkazkixv.supabase.co`, MCP `supabase rg`
+  (el token vive en la config global del usuario, jamás en el repo)
+- Llave publicable (pública por diseño): `sb_publishable_eM0N9hvFn4eQv-AaWpVtIQ_gCMcOx5f`
+- Esquema: `supabase/migrations/` (aplicado, RLS por dueño;
+  `push_subs` solo permite INSERT anónimo)
+- Front: `docs/js/sb_auth.js` (GoTrue REST) + `docs/js/cloud_rows.js`
+  (PostgREST) cableados en `sync.js`/`app.js`; ya no hay SDK vendor
+- Scripts: `common.py` habla PostgREST con `SUPABASE_URL` +
+  `SUPABASE_SERVICE_KEY` (secret en Actions, jamás en el repo)
+- El namespace local usa el UUID de Supabase: la data del namespace
+  Appwrite viejo NO se migra; el primer login re-hidrata de la nube
+- Nunca guardar service keys ni tokens en el repo ni en memoria
 
 ## Memoria MCP
 

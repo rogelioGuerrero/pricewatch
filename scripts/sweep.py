@@ -20,14 +20,14 @@ from datetime import datetime, timedelta
 
 import requests
 from common import (
-    aw_env,
-    aw_rows,
     gh_error,
     gh_notice,
     gh_summary,
     gh_warning,
     prune_jsonl,
     read_events,
+    sb_env,
+    sb_rows,
     snapshot_is_synthetic,
     today_sv,
 )
@@ -570,18 +570,18 @@ def record_history(products, date, skip=None):
 
 
 def favs_remote():
-    """SKUs de la lista del usuario en Appwrite (si hay API key en env).
+    """SKUs de la lista del usuario en Supabase (si hay service key en env).
     La tabla es del proyecto personal: una sola usuaria, pocos rows.
     Una falla ya no pasa en silencio: ::warning:: publico del run."""
-    if not all(aw_env()):
-        gh_warning("favs", "Appwrite no configurado: 0 favoritos")
+    if not all(sb_env()):
+        gh_warning("favs", "Supabase no configurado: 0 favoritos")
         return set()
     try:
-        rows = aw_rows("favs", strict=True)
+        rows = sb_rows("favs", strict=True)
     except Exception as e:
         print(f"  (favs remotos no disponibles: {e})")
         gh_warning("favs",
-                   f"lectura de Appwrite fallo: {type(e).__name__}: {e}")
+                   f"lectura de Supabase fallo: {type(e).__name__}: {e}")
         return set()
     favs = {str(x.get("sku")) for x in rows if x.get("sku")}
     if not favs:

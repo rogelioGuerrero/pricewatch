@@ -35,9 +35,8 @@ jobs:
       name: github-pages
       url: ${{ steps.deployment2.outputs.page_url || steps.deployment.outputs.page_url }}
     env:
-      APPWRITE_ENDPOINT: https://sfo.cloud.appwrite.io/v1
-      APPWRITE_PROJECT_ID: 6ab1922d00020f5a2e99
-      APPWRITE_API_KEY: ${{ secrets.APPWRITE_API_KEY }}
+      SUPABASE_URL: https://quqjslcvqkdqgkazkixv.supabase.co
+      SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
       SITE_URL: https://rogelioguerrero.github.io/pricewatch/
     steps:
       - uses: actions/checkout@v5

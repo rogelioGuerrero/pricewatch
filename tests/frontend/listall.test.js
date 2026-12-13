@@ -1,89 +1,76 @@
 "use strict";
-// listall.test.js — paginacion por cursor de sync.js listAll().
-// Regresion: limit(500) sin cursor devolvia solo la primera pagina —
-// el merge leia el resto como "borrado remoto" y vaciaba favs/compras
-// locales. Requisito: all-or-nothing, cursor con avance forzado.
+// listall.test.js — listAll() de sync.js: adapta las filas del
+// transporte Supabase {id,data} a objetos planos {id,...data}, propaga
+// errores y devuelve null en lectura obsoleta (jamas lista vacia).
+// La paginacion por cursor vive en el transporte (cloud_rows.test.js).
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
-const { makeCtx, boot, APPWRITE_STUB, vm } = require("./harness.js");
+const { makeCtx, boot, vm } = require("./harness.js");
 
-// evalua solo sync.js (basta para listAll) con AW.dbs sustituido por
-// el mock del test — Appwrite real jamas se toca
-function ctxSync(listRows) {
-  const ctx = makeCtx({ appwrite: APPWRITE_STUB });
+// evalua solo sync.js (basta para listAll) con CLOUD.rows sustituido
+// por el mock del test — Supabase real jamas se toca
+function ctxSync(list) {
+  const ctx = makeCtx();
   boot(ctx, ["storage.js", "sync.js"]);
-  ctx.__dbs = { listRows };
-  vm.runInContext("AW.dbs = __dbs", ctx);
+  ctx.__list = list;
+  vm.runInContext("CLOUD.rows = { list: (t, o) => __list(t, o) }", ctx);
   return ctx;
 }
 
-const mk = n => ({ $id: "r" + String(n).padStart(4, "0"), sku: "s" + n });
-const page = (from, n) => Array.from({ length: n }, (_, i) => mk(from + i));
-const hasCursor = queries => queries.find(q => q.q === "after");
+const row = (id, data) => ({ id, data });
 
-test(">500 filas: devuelve TODAS las paginas con cursorAfter", async () => {
-  const calls = [];
-  const ctx = ctxSync(async ({ queries }) => {
-    calls.push(queries);
-    const after = hasCursor(queries);
-    return { rows: after ? page(500, 120) : page(0, 500) };
-  });
-  const rows = await vm.runInContext("listAll('favs')", ctx);
-  assert.equal(rows.length, 620);
-  assert.equal(rows[0].$id, "r0000");
-  assert.equal(rows[619].$id, "r0619");
-  assert.equal(calls.length, 2);
-  // orden estable por $id y cursor = ultimo id de la pagina anterior
-  assert.deepEqual(calls[0].find(q => q.q === "asc"), { q: "asc", f: "$id" });
-  assert.deepEqual(calls[0].find(q => q.q === "limit"), { q: "limit", n: 500 });
-  assert.deepEqual(hasCursor(calls[1]), { q: "after", c: "r0499" });
+test("filas {id,data} llegan planas {id,...data} al merge", async () => {
+  const ctx = ctxSync(async () => [
+    row("r0001", { sku: "s1" }),
+    row("r0002", { sku: "s2", paid: 10, date: "2026-01-01" })]);
+  // las filas vienen del realm vm: JSON las cruza para deepEqual
+  const rows = JSON.parse(JSON.stringify(
+    await vm.runInContext("listAll('favs')", ctx)));
+  assert.deepEqual(rows, [
+    { id: "r0001", sku: "s1" },
+    { id: "r0002", sku: "s2", paid: 10, date: "2026-01-01" }]);
 });
 
-test("pagina corta primera: una sola llamada", async () => {
-  let n = 0;
-  const ctx = ctxSync(async () => { n++; return { rows: page(0, 37) }; });
-  const rows = await vm.runInContext("listAll('favs')", ctx);
-  assert.equal(rows.length, 37);
-  assert.equal(n, 1);
+test("lista vacia es [] valido, no error ni null", async () => {
+  const ctx = ctxSync(async () => []);
+  const rows = JSON.parse(JSON.stringify(
+    await vm.runInContext("listAll('favs')", ctx)));
+  assert.deepEqual(rows, []);
 });
 
-test("exactamente 500: la pagina vacia terminal cierra el loop", async () => {
-  let n = 0;
-  const ctx = ctxSync(async ({ queries }) => {
-    n++;
-    return { rows: hasCursor(queries) ? [] : page(0, 500) };
-  });
-  const rows = await vm.runInContext("listAll('favs')", ctx);
-  assert.equal(rows.length, 500);
-  assert.equal(n, 2);
-});
-
-test("una pagina que falla rechaza TODO — nunca filas parciales", async () => {
-  const ctx = ctxSync(async ({ queries }) => {
-    if (hasCursor(queries)) throw new Error("boom-red");
-    return { rows: page(0, 500) };
-  });
-  await assert.rejects(vm.runInContext("listAll('favs')", ctx), /boom-red/);
-});
-
-test("primera pagina que falla tambien rechaza", async () => {
-  const ctx = ctxSync(async () => { throw new Error("offline"); });
-  await assert.rejects(vm.runInContext("listAll('favs')", ctx), /offline/);
-});
-
-test("cursor estancado (misma ultima $id) rechaza — progreso obligatorio", async () => {
-  const ctx = ctxSync(async () => ({ rows: page(0, 500) })); // ignora cursor
+test("una lectura que falla rechaza — nunca filas parciales", async () => {
+  const ctx = ctxSync(async () => { throw new Error("boom-red"); });
   await assert.rejects(vm.runInContext("listAll('favs')", ctx),
-    /cursor sin avance/);
+    /boom-red/);
 });
 
-test("fila sin $id en el borde de pagina rechaza", async () => {
-  const ctx = ctxSync(async ({ queries }) => {
-    if (hasCursor(queries)) return { rows: [] };
-    const rows = page(0, 500);
-    rows[499] = { sku: "sin-id" };
-    return { rows };
-  });
-  await assert.rejects(vm.runInContext("listAll('favs')", ctx),
-    /cursor sin avance/);
+test("lectura obsoleta del transporte llega como null", async () => {
+  // el transporte devuelve null cuando isCurrent() cae durante el
+  // listado — listAll lo propaga: el merge lo lee como "sin lectura"
+  // y jamas como "tabla vacia"
+  const ctx = ctxSync(async () => null);
+  const rows = await vm.runInContext("listAll('favs')", ctx);
+  assert.equal(rows, null);
+});
+
+test("isCurrent del caller viaja al transporte", async () => {
+  let seen;
+  const ctx = ctxSync(async (t, o) => { seen = o; return []; });
+  let live = true;
+  ctx.__isCurrent = () => live;   // el flag vive del lado del test
+  await vm.runInContext("listAll('favs', () => __isCurrent())", ctx);
+  assert.equal(typeof seen.isCurrent, "function");
+  assert.equal(seen.isCurrent(), true);
+  live = false;
+  assert.equal(seen.isCurrent(), false);
+});
+
+test("el id de la fila NO es dato: user_id del transporte queda fuera", async () => {
+  // el transporte ya saco user_id de data; si una fila llegara con
+  // claves de negocio intactas pasan tal cual — identidad = id
+  const ctx = ctxSync(async () => [
+    row("r1", { sku: "s", paid: 5 })]);
+  const rows = await vm.runInContext("listAll('compras')", ctx);
+  assert.equal(rows[0].id, "r1");
+  assert.equal("user_id" in rows[0], false);
 });

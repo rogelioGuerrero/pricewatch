@@ -245,7 +245,7 @@ function render(){
            + ` sincronización congelada</span>` : "");
     const rt = document.getElementById("ds-retry");
     if (rt) rt.style.display =
-      (typeof SYNC !== "undefined" && AW && AW.user
+      (typeof SYNC !== "undefined" && CLOUD && CLOUD.user
        && (SYNC.state === "error" || SYNC.err)) ? "" : "none";
     const fx = document.getElementById("ds-fix");
     if (fx) fx.style.display = PWStore.corruptBlocking() ? "" : "none";
@@ -382,11 +382,11 @@ function render(){
         || (FAV.size === 0 && SUGG.length
             ? `<p class='meta' style='margin-bottom:8px'>Tu lista está vacía — `
             + `marca ☆ en lo que compras seguido`
-            + (AW.user ? "" : ` (con "cuenta" se sincroniza entre teléfono y PC)`)
+            + (CLOUD.user ? "" : ` (con "cuenta" se sincroniza entre teléfono y PC)`)
             + `. Lo más barato hoy para empezar:</p>`
             + SUGG.map(favCard).join("")
             : `<p class='meta'>Marca productos con ☆ para seguirlos aquí.`
-            + (AW.user ? "" : ` Con 'cuenta' se sincronizan entre teléfono y PC.`)
+            + (CLOUD.user ? "" : ` Con 'cuenta' se sincronizan entre teléfono y PC.`)
             + `</p>`);
       moreBtn("favs", Math.min(PAGE.favs, show.length), show.length);
       if (FAV.size) {

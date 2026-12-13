@@ -2,7 +2,7 @@
 // bootstrap.test.js — evalúa el <script> inline REAL de
 // scripts/template.html (el loader de data.json + módulos).
 // Regresión: los módulos podían agregarse antes de que ejecutaran los
-// CDN defer (echarts/appwrite) → AW.ok quedaba false para siempre.
+// vendor defer (echarts) → un global aun inexistente quedaba undefined.
 // el fallback offline itera SOLO caches pricewatch-* preferiendo
 // el release vigente, valida el cuerpo con el mismo predicado del SW
 // y confiesa X-PriceWatch-Cache cuando el SW sirvio la copia.
@@ -19,7 +19,8 @@ const HTML = fs.readFileSync(
 const INLINE = /<script>([\s\S]*?)<\/script>/.exec(HTML)[1]
   .replaceAll("__ASSET_V__", V);
 const MODS = ["js/storage.js", "js/freshness.js",
-              "js/state.js", "js/siman.js", "js/sync.js",
+              "js/state.js", "js/siman.js",
+              "js/cloud_rows.js", "js/sb_auth.js", "js/sync.js",
               "js/render.js", "js/app.js"].map(m => m + "?v=" + V);
 const tick = () => new Promise(r => setImmediate(r));
 const resp = (d, hdrs = {}) => ({ ok: true,

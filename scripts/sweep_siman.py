@@ -25,7 +25,7 @@ from datetime import datetime, timedelta
 from urllib.parse import quote
 
 import requests
-from common import aw_env, aw_rows, gh_error, hamming, norm, prune_jsonl, tkey, today_sv
+from common import gh_error, hamming, norm, prune_jsonl, sb_env, sb_rows, tkey, today_sv
 from common import talla_hit as talla_hit  # re-export: tests la importan
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -150,13 +150,13 @@ def fetch_search(q):
 
 def watches_remote():
     """Valid empty is []; unavailable/unconfigured is None."""
-    if not all(aw_env()):
+    if not all(sb_env()):
         return None
     last = None
     for attempt in range(3):
         try:
             out = []
-            for r in aw_rows("siman_watch", strict=True):
+            for r in sb_rows("siman_watch", strict=True):
                 w = {"q": r.get("q")}
                 if r.get("talla"):
                     w["talla"] = r["talla"]
@@ -171,12 +171,12 @@ def watches_remote():
             last = e
             print(f"  (watches remotos no disponibles: {e})")
             if attempt < 2:
-                # arranques con Appwrite aun no listo (run #36): espera
-                # corta creciente antes de declararlo caido
+                # arranques con la nube aun no lista (run #36): espera
+                # corta creciente antes de declararla caida
                 time.sleep(2 if attempt == 0 else 6)
     # nunca caer al watch file local: una lista vieja no puede pisar
-    # el estado remoto solo porque la red/Appwrite titubeo
-    raise RuntimeError("Appwrite watchlist unavailable; keeping prior data"
+    # el estado remoto solo porque la red/Supabase titubeo
+    raise RuntimeError("Supabase watchlist unavailable; keeping prior data"
                        f" ({last})") from last
 
 

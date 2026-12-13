@@ -266,7 +266,7 @@ def build_site(root_dir=ROOT):
         print(f"  {n_dead} ajustes de catalogo sobre articulos sin stock "
               f"(ocultos en front/email)")
 
-    # Personal purchase history stays on the device/Appwrite, never in Pages.
+    # Personal purchase history stays on the device/Supabase, never in Pages.
     # Keep the compatibility field empty; do not alter the private source file.
     mis = []
 

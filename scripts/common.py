@@ -4,16 +4,14 @@ common.py - utilidades de dominio compartidas por los scripts del pipeline.
 Un solo lugar para: la fecha de negocio (GMT-6 El Salvador), la
 normalizacion de titulos (paridad estricta con tkeyJS del PWA), el match
 de talla de variante, la distancia aHash de imagenes, la poda de logs
-JSONL y el cliente REST de Appwrite (tablas del proyecto 'pricewatch').
+JSONL y el cliente PostgREST de Supabase (schema public del proyecto).
 """
 
 import json
 import os
 import re
-import time
 import unicodedata
 from datetime import date, datetime, timedelta, timezone
-from urllib.parse import quote
 
 import requests
 
@@ -171,159 +169,97 @@ def gh_summary(line):
         pass  # el resumen jamas tumba el sweep
 
 
-# ---------------- Appwrite (REST server-side, API key) ----------------
+# ---------------- Supabase (PostgREST server-side, service key) ----------------
 
-AW_DB = "pricewatch"
-# Solo create a nivel tabla: con rowSecurity las filas las protegen los
-# docPerms por documento (el cliente da read/update/delete al creador).
-# Dar read/update/delete("users") a nivel TABLA bypassa rowSecurity —
-# cualquier usuario autenticado veria/editaria los datos de todos.
-AW_PERMS_USERS = ['create("users")']
-# suscribirse a push no requiere cuenta: la "identidad" es el endpoint;
-# unsubscribe lo mata en origen y el sender poda filas que devuelven 404/410
-AW_PERMS_PUSH = ['create("any")']
-
-# esquema declarativo unico: lo usa setup_appwrite.py (provision
-# completa) y notify.py (ensure lazy antes del digest)
-APPWRITE_TABLES = {
-    "favs": ("Favoritos", AW_PERMS_USERS,
-             [("string", {"key": "sku", "size": 36, "required": True})]),
-    "compras": ("Compras", AW_PERMS_USERS,
-                [("string", {"key": "sku", "size": 36, "required": True}),
-                 ("float", {"key": "paid", "required": True}),
-                 ("string", {"key": "date", "size": 10, "required": True})]),
-    "targets": ("Precios objetivo", AW_PERMS_USERS,
-                [("string", {"key": "sku", "size": 36, "required": True}),
-                 ("integer", {"key": "target", "required": True})]),
-    "siman_watch": ("Siman busquedas vigiladas", AW_PERMS_USERS,
-                    [("string", {"key": "q", "size": 120, "required": True}),
-                     ("string", {"key": "talla", "size": 12,
-                                 "required": False}),
-                     ("string", {"key": "filtro", "size": 200,
-                                 "required": False})]),
-    "siman_muted": ("Siman productos muteados", AW_PERMS_USERS,
-                    [("string", {"key": "tkey", "size": 250, "required": True})]),
-    "siman_seen": ("Siman alertas vistas", AW_PERMS_USERS,
-                   [("string", {"key": "tkey", "size": 250, "required": True}),
-                    ("float", {"key": "price", "required": True}),
-                    ("string", {"key": "date", "size": 10, "required": True})]),
-    "push_subs": ("Suscripciones push", AW_PERMS_PUSH,
-                  [("string", {"key": "endpoint", "size": 500,
-                               "required": True}),
-                   ("string", {"key": "keys", "size": 500,
-                               "required": True}),
-                   ("string", {"key": "ua", "size": 250,
-                               "required": False})]),
-}
+# las tablas viven declaradas en supabase/migrations; server-side solo
+# lee (todas) y borra push_subs podadas — todo por PostgREST con la
+# service key, que bypassa RLS
 
 # una sola sesion: keep-alive TLS + gzip automatico en todos los fetch
 SESSION = requests.Session()
 UA = {"User-Agent": "PriceWatch/1.0 (+github-actions)"}
 
 
-def aw_env():
-    """(endpoint, project_id, api_key) desde el env; "" si falta alguna."""
-    return (os.environ.get("APPWRITE_ENDPOINT", "").rstrip("/"),
-            os.environ.get("APPWRITE_PROJECT_ID", ""),
-            os.environ.get("APPWRITE_API_KEY", ""))
+def sb_env():
+    """(url, service_key) desde el env; "" si falta alguna."""
+    return (os.environ.get("SUPABASE_URL", "").rstrip("/"),
+            os.environ.get("SUPABASE_SERVICE_KEY", ""))
 
 
-def aw_request(method, path, body=None, timeout=20):
-    """Un request al API de Appwrite -> (dict_json, status).
-    ({}, 0) sin credenciales o ante falla de red."""
-    ep, pid, key = aw_env()
-    if not (ep and pid and key):
-        return {}, 0
+def sb_request(method, table, params=None, body=None, prefer=None,
+               timeout=20):
+    """Un request a /rest/v1/<table> -> (json, status).
+    (None, 0) sin credenciales o ante falla de red; (None, status)
+    cuando la respuesta no trae JSON (p.ej. 204 de un DELETE)."""
+    url, key = sb_env()
+    if not (url and key):
+        return None, 0
+    headers = {"apikey": key, "Authorization": f"Bearer {key}", **UA}
+    if prefer:
+        headers["Prefer"] = prefer
     try:
-        r = SESSION.request(method, f"{ep}{path}", json=body,
-                            headers={"X-Appwrite-Project": pid,
-                                     "X-Appwrite-Key": key, **UA},
+        r = SESSION.request(method, f"{url}/rest/v1/{table}",
+                            params=params, json=body, headers=headers,
                             timeout=timeout)
     except Exception:
-        return {}, 0
+        return None, 0
     try:
-        return r.json() or {}, r.status_code
+        return r.json(), r.status_code
     except ValueError:
-        return {}, r.status_code
+        return None, r.status_code
 
 
-class AppwriteReadError(RuntimeError):
+class CloudReadError(RuntimeError):
     """A failed read is not an empty collection."""
 
 
-def aw_rows(table, limit=500, *, strict=False):
-    """All rows, cursor-paginated; strict consumers distinguish failure/empty."""
-    if not all(aw_env()):
+def sb_rows(table, limit=500, *, strict=False):
+    """All rows, keyset-paginated on id; strict consumers distinguish
+    failure/empty. PostgREST puede recortar por max-rows: una pagina
+    CORTA no es el fin — se sigue con id.gt.<ultimo> hasta una pagina
+    VACIA. Ids duplicados, fila no-dict o cursor sin avance = error."""
+    url, key = sb_env()
+    if not (url and key):
         if strict:
-            raise AppwriteReadError(f"{table}: Appwrite not configured")
+            raise CloudReadError(f"{table}: Supabase not configured")
         return []
-    rows, cursor = [], None
+    rows, cursor, seen = [], None, set()
     page_size = min(500, max(1, int(limit)))
     try:
         while True:
-            queries = [{"method": "limit", "values": [page_size]},
-                       {"method": "orderAsc", "values": ["$id"]}]
+            params = {"order": "id.asc", "limit": str(page_size)}
             if cursor:
-                queries.append({"method": "cursorAfter", "values": [cursor]})
-            qs = "&".join("queries%5B%5D=" + quote(json.dumps(q))
-                          for q in queries)
-            res, code = aw_request(
-                "GET", f"/tablesdb/{AW_DB}/tables/{table}/rows?{qs}")
-            page = res.get("rows") if isinstance(res, dict) else None
+                params["id"] = f"gt.{cursor}"
+            page, code = sb_request("GET", table, params=params)
             if (code != 200 or not isinstance(page, list)
                     or any(not isinstance(r, dict) for r in page)):
-                raise AppwriteReadError(f"{table}: HTTP {code}/invalid rows")
+                raise CloudReadError(f"{table}: HTTP {code}/invalid rows")
             if not page:
                 return rows
-            next_cursor = page[-1].get("$id")
+            next_cursor = page[-1].get("id")
             if not next_cursor or next_cursor == cursor:
-                raise AppwriteReadError(f"{table}: cursor did not advance")
+                raise CloudReadError(f"{table}: cursor did not advance")
+            for r in page:
+                rid = r.get("id")
+                if rid in seen:
+                    raise CloudReadError(f"{table}: duplicate id {rid}")
+                seen.add(rid)
             rows.extend(page)
-            if len(page) < page_size:
-                return rows
             cursor = next_cursor
-    except AppwriteReadError:
+    except CloudReadError:
         if strict:
             raise
-        print(f"  ! {table}: Appwrite read failed; no partial rows returned")
+        print(f"  ! {table}: read failed; no partial rows returned")
         return []
 
 
-def aw_tables():
-    """(caido, ids_de_tablas): el GET de tablas ya devuelve la lista —
-    reusarla ahorra un GET por tabla en los ensure."""
-    if not all(aw_env()):
-        return False, set()
-    res, code = aw_request("GET", f"/tablesdb/{AW_DB}/tables")
-    ids = {t.get("$id") or t.get("tableId") or t.get("id")
-           for t in res.get("tables", [])}
-    return code != 200, {i for i in ids if i}
-
-
-def ensure_table(table, known=None):
-    """Crea `table` (declarada en APPWRITE_TABLES) con sus columnas si
-    no existe y espera a que queden available. Idempotente."""
-    name, perms, cols = APPWRITE_TABLES[table]
-    if known is not None and table in known:
-        return
-    _, code = aw_request("GET", f"/tablesdb/{AW_DB}/tables/{table}")
-    if code == 200:
-        return
-    res, code = aw_request("POST", f"/tablesdb/{AW_DB}/tables", {
-        "tableId": table, "name": name,
-        "permissions": perms, "rowSecurity": True, "enabled": True})
-    if code not in (200, 201, 409):
-        print(f"  ! {table}: HTTP {code} {res.get('message')}")
-        return
-    for kind, kw in cols:
-        aw_request("POST",
-                   f"/tablesdb/{AW_DB}/tables/{table}/columns/{kind}", kw)
-    # las columnas se crean async; esperar a que queden available
-    for _ in range(20):
-        time.sleep(1)
-        r, _ = aw_request("GET", f"/tablesdb/{AW_DB}/tables/{table}")
-        st = {c["key"]: c["status"]
-              for c in r.get("columns", r.get("attributes", []))}
-        if st and all(v == "available" for v in st.values()):
-            break
-    print(f"  + {table} lista")
+def sb_delete(table, row_id):
+    """DELETE /rest/v1/<table>?id=eq.<row_id> -> True si la fila quedo
+    borrada (204) o ya no existia (404)."""
+    url, key = sb_env()
+    if not (url and key):
+        return False
+    _, code = sb_request("DELETE", table,
+                         params={"id": f"eq.{row_id}"},
+                         prefer="return=minimal")
+    return code in (200, 204, 404)

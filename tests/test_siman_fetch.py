@@ -12,7 +12,7 @@ from types import SimpleNamespace
 import pytest
 import requests
 import sweep_siman as sm
-from common import AppwriteReadError
+from common import CloudReadError
 
 
 class Resp:
@@ -129,28 +129,28 @@ def test_main_falla_no_toca_snapshot_db_ni_log(monkeypatch, tmp_path):
 # ---------- watches_remote: reintento acotado + razon visible ----------
 
 
-def test_watches_appwrite_falla_dos_veces_y_logra(monkeypatch):
-    monkeypatch.setattr(sm, "aw_env", lambda: ("e", "p", "k"))
+def test_watches_supabase_falla_dos_veces_y_logra(monkeypatch):
+    monkeypatch.setattr(sm, "sb_env", lambda: ("e", "k"))
     calls = []
 
     def rows(table, *a, **k):
         calls.append(table)
         if len(calls) < 3:
-            raise AppwriteReadError("siman_watch: HTTP 500/invalid rows")
+            raise CloudReadError("siman_watch: HTTP 500/invalid rows")
         return [{"q": "zapato"}]
-    monkeypatch.setattr(sm, "aw_rows", rows)
+    monkeypatch.setattr(sm, "sb_rows", rows)
     assert sm.watches_remote() == [{"q": "zapato"}]
     assert len(calls) == 3
 
 
-def test_watches_appwrite_muerto_confiesa_razon(monkeypatch):
-    monkeypatch.setattr(sm, "aw_env", lambda: ("e", "p", "k"))
+def test_watches_supabase_muerto_confiesa_razon(monkeypatch):
+    monkeypatch.setattr(sm, "sb_env", lambda: ("e", "k"))
     calls = []
 
     def rows(table, *a, **k):
         calls.append(table)
-        raise AppwriteReadError("siman_watch: HTTP 403/invalid rows")
-    monkeypatch.setattr(sm, "aw_rows", rows)
+        raise CloudReadError("siman_watch: HTTP 403/invalid rows")
+    monkeypatch.setattr(sm, "sb_rows", rows)
     with pytest.raises(RuntimeError, match="HTTP 403"):
         sm.watches_remote()
     assert len(calls) == 3, "tres intentos antes del RuntimeError"

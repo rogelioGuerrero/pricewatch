@@ -167,8 +167,8 @@ def test_remote_vacio_exitoso_no_cae_a_semilla_local(db, tmp_path,
     wf = tmp_path / "watchlist_siman.json"
     wf.write_text(json.dumps([{"q": "seed", "talla": "L"}]))
     monkeypatch.setattr(sm, "WATCH_FILE", str(wf))
-    with patch.object(sm, "aw_env", return_value=("f", "p", "k")), \
-            patch.object(sm, "aw_rows", return_value=[]):
+    with patch.object(sm, "sb_env", return_value=("f", "k")), \
+            patch.object(sm, "sb_rows", return_value=[]):
         assert sm.load_watches() == []
 
 
@@ -179,9 +179,9 @@ def test_remote_error_propaga_sin_mutar_local(db, tmp_path, monkeypatch):
     wf.write_text(seed)
     monkeypatch.setattr(sm, "WATCH_FILE", str(wf))
     def boom(*a, **kw):
-        raise common.AppwriteReadError("caido")
-    with patch.object(sm, "aw_env", return_value=("f", "p", "k")), \
-            patch.object(sm, "aw_rows", side_effect=boom):
+        raise common.CloudReadError("caido")
+    with patch.object(sm, "sb_env", return_value=("f", "k")), \
+            patch.object(sm, "sb_rows", side_effect=boom):
         with pytest.raises(RuntimeError):
             sm.load_watches()
     assert wf.read_text() == seed
@@ -191,12 +191,12 @@ def test_sin_config_usa_fallback_de_archivo(db, tmp_path, monkeypatch):
     wf = tmp_path / "watchlist_siman.json"
     wf.write_text(json.dumps([{"q": "local", "talla": "M"}]))
     monkeypatch.setattr(sm, "WATCH_FILE", str(wf))
-    with patch.object(sm, "aw_env", return_value=(None, None, None)):
+    with patch.object(sm, "sb_env", return_value=(None, None)):
         assert sm.load_watches() == [{"q": "local", "talla": "M"}]
 
 
 def test_sin_config_sin_archivo_lista_vacia(db, tmp_path, monkeypatch):
     monkeypatch.setattr(sm, "WATCH_FILE",
                         str(tmp_path / "nope.json"))
-    with patch.object(sm, "aw_env", return_value=(None, None, None)):
+    with patch.object(sm, "sb_env", return_value=(None, None)):
         assert sm.load_watches() == []

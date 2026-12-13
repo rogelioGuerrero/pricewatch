@@ -15,9 +15,9 @@ const VER = "__ASSET_V__";
 const CORE = ["./", "./index.html", "./manifest.webmanifest",
              "./data.json", "./styles.css?v=__ASSET_V__",
              "./vendor/echarts.min.js?v=__ASSET_V__",
-             "./vendor/appwrite-sdk.js?v=__ASSET_V__",
              "./js/storage.js?v=__ASSET_V__", "./js/freshness.js?v=__ASSET_V__",
              "./js/state.js?v=__ASSET_V__", "./js/siman.js?v=__ASSET_V__",
+             "./js/cloud_rows.js?v=__ASSET_V__", "./js/sb_auth.js?v=__ASSET_V__",
              "./js/sync.js?v=__ASSET_V__", "./js/render.js?v=__ASSET_V__",
              "./js/app.js?v=__ASSET_V__"];
 

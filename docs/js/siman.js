@@ -105,27 +105,27 @@ const h16 = s => { let h=5381;
 const muteUp = t => {
   if (!boundUid()) return Promise.resolve(false);
   const op = opEnqueue({ tableId: "siman_muted",
-    rowId: `${boundUid()}-${h16(t)}`, kind: "create", key: t,
+    rowId: rowIdOf(t), kind: "create", key: t,
     data: { tkey: t } });
   return opFlush().then(() => _opDone(op)).catch(() => false);
 };
 const muteDown = t => {
   if (!boundUid()) return Promise.resolve(false);
   const op = opEnqueue({ tableId: "siman_muted",
-    rowId: `${boundUid()}-${h16(t)}`, kind: "delete", key: t });
+    rowId: rowIdOf(t), kind: "delete", key: t });
   return opFlush().then(() => _opDone(op)).catch(() => false);
 };
 const seenUp = (t, p) => {
   if (!boundUid()) return Promise.resolve(false);
   const op = opEnqueue({ tableId: "siman_seen",
-    rowId: `${boundUid()}-${h16(t)}`, kind: "upsert", key: t,
+    rowId: rowIdOf(t), kind: "upsert", key: t,
     data: { tkey: t, price: p, date: todaySV() } });
   return opFlush().then(() => _opDone(op)).catch(() => false);
 };
 const seenDown = t => {
   if (!boundUid()) return Promise.resolve(false);
   const op = opEnqueue({ tableId: "siman_seen",
-    rowId: `${boundUid()}-${h16(t)}`, kind: "delete", key: t });
+    rowId: rowIdOf(t), kind: "delete", key: t });
   return opFlush().then(() => _opDone(op)).catch(() => false);
 };
 // upsert (no create): la fila es singleton por q|talla — un 409 o una
@@ -134,7 +134,7 @@ const seenDown = t => {
 const watchUp = w => {
   if (!boundUid()) return Promise.resolve(false);
   const op = opEnqueue({ tableId: "siman_watch",
-    rowId: `${boundUid()}-${h16(w.q + "|" + (w.talla || ""))}`,
+    rowId: rowIdOf(w.q + "|" + (w.talla || "")),
     kind: "upsert", key: w.q + "|" + (w.talla || ""),
     data: { q: w.q, talla: w.talla || "",
             filtro: (w.solo || []).join(",") } });
@@ -143,7 +143,7 @@ const watchUp = w => {
 const watchDown = (q, t) => {
   if (!boundUid()) return Promise.resolve(false);
   const op = opEnqueue({ tableId: "siman_watch",
-    rowId: `${boundUid()}-${h16(q + "|" + (t || ""))}`,
+    rowId: rowIdOf(q + "|" + (t || "")),
     kind: "delete", key: q + "|" + (t || "") });
   return opFlush().then(() => _opDone(op)).catch(() => false);
 };

@@ -264,6 +264,8 @@ def test_stock_candidates_acepta_eventos_ya_leidos(tmp_path, monkeypatch):
     para que los eventos de HOY cuenten como candidatos."""
     log = tmp_path / "events.jsonl"
     monkeypatch.setattr(sweep, "EVENTS_LOG", str(log))
+    # la fecha del evento es fija pero la poda usa el reloj real
+    monkeypatch.setattr(sweep, "prune_jsonl", lambda *a, **kw: 0)
     sweep.append_events([{"sku": "H1", "type": "bajo", "title": "X"}],
                         "2026-10-14")
     cands = sweep.stock_candidates(
@@ -308,6 +310,10 @@ def _main_env(tmp_path, monkeypatch, cur_products, prev_products=None):
     monkeypatch.setattr(sweep, "EVENTS_LOG", str(log))
     monkeypatch.setattr(sweep, "DB_PATH", str(db))
     monkeypatch.setattr(sweep, "today_sv", lambda: "2026-10-14")
+    # prune_jsonl usa datetime.now real, no el today_sv mockeado:
+    # congelado aqui, los eventos de "hoy" (fecha fija 2026-10-14)
+    # quedarian fuera de la ventana de retencion segun pasa el tiempo
+    monkeypatch.setattr(sweep, "prune_jsonl", lambda *a, **kw: 0)
     monkeypatch.setattr(sweep, "sweep", lambda: (dict(cur_products), set()))
     monkeypatch.setattr(sweep, "favs_remote", lambda: set())
     monkeypatch.setattr(sweep, "fetch_club_stock", lambda *a, **kw: 0)
@@ -387,30 +393,30 @@ def test_main_corrida_normal_mismos_eventos_que_diff(tmp_path, monkeypatch):
 # ---------- favs_remote: la falla queda en anotacion publica ----------
 
 def test_favs_remote_sin_credenciales_avisa(capsys, monkeypatch):
-    monkeypatch.setattr(sweep, "aw_env", lambda: ("", "", ""))
+    monkeypatch.setattr(sweep, "sb_env", lambda: ("", ""))
     assert sweep.favs_remote() == set()
     out = capsys.readouterr().out
     assert "::warning title=favs::" in out
-    assert "Appwrite no configurado" in out
+    assert "Supabase no configurado" in out
 
 
 def test_favs_remote_lectura_falla_avisa(capsys, monkeypatch):
-    monkeypatch.setattr(sweep, "aw_env", lambda: ("e", "p", "k"))
+    monkeypatch.setattr(sweep, "sb_env", lambda: ("e", "k"))
 
     def boom(table, **kw):
-        raise common.AppwriteReadError("favs: HTTP 500")
-    monkeypatch.setattr(sweep, "aw_rows", boom)
+        raise common.CloudReadError("favs: HTTP 500")
+    monkeypatch.setattr(sweep, "sb_rows", boom)
     assert sweep.favs_remote() == set()
     out = capsys.readouterr().out
     assert "::warning title=favs::" in out
-    assert "lectura de Appwrite fallo" in out
-    assert "AppwriteReadError" in out
+    assert "lectura de Supabase fallo" in out
+    assert "CloudReadError" in out
 
 
 def test_favs_remote_tabla_vacia_avisa(capsys, monkeypatch):
-    monkeypatch.setattr(sweep, "aw_env", lambda: ("e", "p", "k"))
-    monkeypatch.setattr(sweep, "aw_rows",
-                        lambda t, **kw: [{"$id": "1"}, {"sku": None}])
+    monkeypatch.setattr(sweep, "sb_env", lambda: ("e", "k"))
+    monkeypatch.setattr(sweep, "sb_rows",
+                        lambda t, **kw: [{"id": "1"}, {"sku": None}])
     assert sweep.favs_remote() == set()
     out = capsys.readouterr().out
     assert "::warning title=favs::" in out
@@ -418,8 +424,8 @@ def test_favs_remote_tabla_vacia_avisa(capsys, monkeypatch):
 
 
 def test_favs_remote_ok_sin_anotacion(capsys, monkeypatch):
-    monkeypatch.setattr(sweep, "aw_env", lambda: ("e", "p", "k"))
-    monkeypatch.setattr(sweep, "aw_rows",
+    monkeypatch.setattr(sweep, "sb_env", lambda: ("e", "k"))
+    monkeypatch.setattr(sweep, "sb_rows",
                         lambda t, **kw: [{"sku": 123}, {"sku": "ABC"}])
     assert sweep.favs_remote() == {"123", "ABC"}
     assert "::warning title=favs::" not in capsys.readouterr().out

@@ -4,8 +4,7 @@
 // etiquetas honestas de frescura. Todo contra el DOM stub del harness.
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
-const { makeCtx, boot, DEMO_D, vm, APPWRITE_STUB } =
-  require("./harness.js");
+const { makeCtx, boot, DEMO_D, vm } = require("./harness.js");
 
 const startup = opts => { const ctx = makeCtx(opts); boot(ctx); return ctx; };
 const run = (ctx, js) => vm.runInContext(js, ctx);
@@ -294,19 +293,17 @@ test("datastrip: solo excepciones; oculto cuando todo va bien", () => {
   run(ctx, "render()");
   assert.match(doc.getElementById("ds-text").textContent,
     /Sin conexión/);
-  // guest con datos propios y Appwrite configurado: aviso local-only
-  const ctx2 = startup({ appwrite: APPWRITE_STUB,
-                         stored: { "pw-favs": '["111"]' } });
+  // guest con datos propios y nube configurada: aviso local-only
+  const ctx2 = startup({ stored: { "pw-favs": '["111"]' } });
   assert.match(ctx2.__doc.getElementById("ds-text").textContent,
     /Sin sesión: tus datos solo están en este teléfono/);
   // solo vigilancias (sin favoritos): el aviso tambien cubre watches
-  const ctx3 = startup({ appwrite: APPWRITE_STUB,
-                         stored: { "pw-siman-watch": '[{"q":"zapato"}]' } });
+  const ctx3 = startup({ stored: { "pw-siman-watch": '[{"q":"zapato"}]' } });
   assert.match(ctx3.__doc.getElementById("ds-text").textContent,
     /Sin sesión: tus datos solo están en este teléfono/);
   // guest sin datos propios: el strip queda vacio (quality explicita:
   // el ctx de arriba le escribe .stale al DEMO_D compartido)
-  const ctx4 = startup({ appwrite: APPWRITE_STUB,
+  const ctx4 = startup({
     data: { ...DEMO_D, generated: hoy, quality: { sources:
       { siman: { ok: true, stale: false } } } } });
   assert.equal(ctx4.__doc.getElementById("ds-text").textContent, "");
@@ -455,7 +452,7 @@ test("export privado incluye compras y carrito del namespace", () => {
 
 // ---- fase 1: compras/carrito — cantidad entera 1-99, dinero valido,
 // cancelar seguro. Los handlers reales corren contra el DOM stub;
-// nada de esto toca Appwrite ni la red (guest = sin outbox).
+// nada de esto toca la nube ni la red (guest = sin outbox).
 const twoSku = () => {
   const D = JSON.parse(JSON.stringify(DEMO_D));
   D.products["222"] = { title: "Prod Dos", brand: "M", category: "C",

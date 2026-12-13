@@ -73,15 +73,15 @@ def test_load_events_archivo_inexistente(tmp_path):
 # ---------- siman_gangas ----------
 
 def _gangas(events, sitems=None, muted=(), seen=()):
-    """siman_gangas sin Appwrite: aw_rows devuelve las tablas dadas."""
+    """siman_gangas sin Supabase: sb_rows devuelve las tablas dadas."""
     tablas = {"siman_muted": [{"tkey": t} for t in muted],
               "siman_seen": [{"tkey": t, "price": p} for t, p in seen]}
-    orig = notify.aw_rows
-    notify.aw_rows = lambda t: tablas.get(t, [])
+    orig = notify.sb_rows
+    notify.sb_rows = lambda t, **kw: tablas.get(t, [])
     try:
         return notify.siman_gangas(events, sitems or {})
     finally:
-        notify.aw_rows = orig
+        notify.sb_rows = orig
 
 
 def _sev(iid, tipo, **kw):
@@ -277,10 +277,10 @@ def test_digest_html_escapa_html_y_renderiza_secciones():
                    "from": 900, "to": 500, "pct": -44.4}]
     html = notify.digest_html(
         "2026-10-14", {"bajaron": 1}, a, a["drops"], [], [], cat, {},
-        None, [], aw_down=True)
+        None, [], sb_down=True)
     assert "<b>&</b><script>" not in html
     assert "&lt;b&gt;&amp;&lt;/b&gt;&lt;script&gt;" in html
-    assert "Appwrite" in html
+    assert "Supabase" in html
     # dia quieto con todo vacio tambien renderiza sin error
     html2 = notify.digest_html(
         "2026-10-14", {}, _alertas_vacias(), [], [], [], cat, {},

@@ -13,7 +13,6 @@
 <!-- vendor local: mismas versiones que el CDN (NOTICE en vendor/),
      la app no depende de jsdelivr para arrancar -->
 <script defer src="vendor/echarts.min.js?v=__ASSET_V__"></script>
-<script defer src="vendor/appwrite-sdk.js?v=__ASSET_V__"></script>
 <!-- themes.css de Perspective se carga bajo demanda en loadExplorer()
      (movil nunca abre el explorador: ~60KB ahorrados) -->
 <link rel="stylesheet" href="styles.css?v=__ASSET_V__">
@@ -26,6 +25,8 @@
 <link rel="preload" as="script" href="js/freshness.js?v=__ASSET_V__">
 <link rel="preload" as="script" href="js/state.js?v=__ASSET_V__">
 <link rel="preload" as="script" href="js/siman.js?v=__ASSET_V__">
+<link rel="preload" as="script" href="js/cloud_rows.js?v=__ASSET_V__">
+<link rel="preload" as="script" href="js/sb_auth.js?v=__ASSET_V__">
 <link rel="preload" as="script" href="js/sync.js?v=__ASSET_V__">
 <link rel="preload" as="script" href="js/render.js?v=__ASSET_V__">
 <link rel="preload" as="script" href="js/app.js?v=__ASSET_V__">
@@ -269,10 +270,10 @@
 (async () => {
   const boot = document.getElementById("boot");
   boot.style.display = "";
-  // Los vendor (echarts, appwrite) entran con defer: ejecutan despues
+  // El vendor (echarts) entra con defer: ejecuta despues
   // del parseo pero antes de DOMContentLoaded. Si los modulos se
-  // agregaran antes, AW.ok quedaria false para siempre aunque el SDK
-  // llegara unos ms tarde. Se espera el evento SIN frenar data.json
+  // agregaran antes, un global defer que aun no existe quedaria
+  // undefined para siempre. Se espera el evento SIN frenar data.json
   // (corre en paralelo desde ya).
   const ready = document.readyState === "loading"
     ? new Promise(ok => document.addEventListener(
@@ -316,6 +317,7 @@
   try {
     const MODS = ["js/storage.js?v=__ASSET_V__", "js/freshness.js?v=__ASSET_V__",
                   "js/state.js?v=__ASSET_V__", "js/siman.js?v=__ASSET_V__",
+                  "js/cloud_rows.js?v=__ASSET_V__", "js/sb_auth.js?v=__ASSET_V__",
                   "js/sync.js?v=__ASSET_V__", "js/render.js?v=__ASSET_V__",
                   "js/app.js?v=__ASSET_V__"];
     // los modulos ya vienen precargados via <link rel="preload"> en el

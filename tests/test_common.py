@@ -1,10 +1,9 @@
-"""Tests de common.aw_rows — paginacion por cursor sobre Appwrite.
+"""Tests de common.sb_rows / sb_request / sb_delete — cliente
+PostgREST con service key y paginacion por cursor sobre id.
 
-Todo con aw_env/aw_request stubeados: ningun test toca la red ni
+Todo con sb_env/sb_request stubeados: ningun test toca la red ni
 necesita credenciales reales."""
 
-import json
-import urllib.parse
 from unittest.mock import patch
 
 import common
@@ -12,98 +11,139 @@ import pytest
 
 
 def _pages(pages):
-    """aw_request fake: cada llamada devuelve la pagina siguiente."""
+    """sb_request fake: cada llamada devuelve la pagina siguiente."""
     it = iter(pages)
-    def fake(method, path, body=None, timeout=20):
+    def fake(method, table, params=None, body=None, prefer=None,
+             timeout=20):
         return next(it)
     return fake
 
 
 def _env():
-    return ("https://fixture.invalid/v1", "proj", "key")
+    return ("https://fixture.supabase.co", "service-key")
 
 
-def test_pagina_sobre_cursor_hasta_pagina_corta():
-    rows = [{"$id": str(i)} for i in range(5)]
-    pages = [({"rows": rows[:2]}, 200),
-             ({"rows": rows[2:4]}, 200),
-             ({"rows": rows[4:]}, 200)]
-    with patch.object(common, "aw_env", _env), \
-            patch.object(common, "aw_request", _pages(pages)):
-        out = common.aw_rows("favs", limit=2, strict=True)
-    assert [r["$id"] for r in out] == ["0", "1", "2", "3", "4"]
+def test_paginacion_cursor_hasta_pagina_vacia():
+    """Pagina CORTA no es el fin (max-rows puede recortar): se sigue
+    con id.gt.<ultimo> hasta una pagina realmente VACIA."""
+    rows = [{"id": str(i)} for i in range(5)]
+    pages = [(rows[:2], 200), (rows[2:4], 200), (rows[4:], 200),
+             ([], 200)]
+    with patch.object(common, "sb_env", _env), \
+            patch.object(common, "sb_request", _pages(pages)):
+        out = common.sb_rows("favs", limit=2, strict=True)
+    assert [r["id"] for r in out] == ["0", "1", "2", "3", "4"]
 
 
 def test_mas_de_500_filas_paginadas_devuelve_todas():
     """>500 filas con el limit por defecto: cursor real, todo vuelve."""
-    rows = [{"$id": f"{i:04d}"} for i in range(650)]
-    pages = [({"rows": rows[:500]}, 200), ({"rows": rows[500:]}, 200)]
-    with patch.object(common, "aw_env", _env), \
-            patch.object(common, "aw_request", _pages(pages)):
-        out = common.aw_rows("favs", strict=True)
+    rows = [{"id": f"{i:04d}"} for i in range(650)]
+    pages = [(rows[:500], 200), (rows[500:], 200), ([], 200)]
+    with patch.object(common, "sb_env", _env), \
+            patch.object(common, "sb_request", _pages(pages)):
+        out = common.sb_rows("favs", strict=True)
     assert len(out) == 650
-    assert out[0]["$id"] == "0000" and out[-1]["$id"] == "0649"
+    assert out[0]["id"] == "0000" and out[-1]["id"] == "0649"
 
 
-def test_pagina2_falla_strict_lanza_y_nunca_parcial():
-    pages = [({"rows": [{"$id": "1"}, {"$id": "2"}]}, 200),
-             ({}, 503)]
-    with patch.object(common, "aw_env", _env), \
-            patch.object(common, "aw_request", _pages(pages)):
-        with pytest.raises(common.AppwriteReadError):
-            common.aw_rows("favs", limit=2, strict=True)
-    pages = [({"rows": [{"$id": "1"}, {"$id": "2"}]}, 200),
-             ({}, 503)]
-    with patch.object(common, "aw_env", _env), \
-            patch.object(common, "aw_request", _pages(pages)):
+def test_pagina2_falla_strict_lanza_y_nunca_parcial(capsys):
+    pages = [([{"id": "1"}, {"id": "2"}], 200), (None, 503)]
+    with patch.object(common, "sb_env", _env), \
+            patch.object(common, "sb_request", _pages(pages)):
+        with pytest.raises(common.CloudReadError):
+            common.sb_rows("favs", limit=2, strict=True)
+    pages = [([{"id": "1"}, {"id": "2"}], 200), (None, 503)]
+    with patch.object(common, "sb_env", _env), \
+            patch.object(common, "sb_request", _pages(pages)):
         # no-strict: [] siempre — jamas devuelve la mitad de la tabla
-        assert common.aw_rows("favs", limit=2) == []
+        assert common.sb_rows("favs", limit=2) == []
+    assert "no partial rows" in capsys.readouterr().out
 
 
 def test_cursor_estancado_lanza():
-    """cursorAfter que no avanza (API ignorandolo) es error, no loop."""
-    page = {"rows": [{"$id": "1"}, {"$id": "2"}]}
+    """id.gt que no avanza (pagina repetida) es error, no loop."""
+    page = [{"id": "1"}, {"id": "2"}]
     pages = [(page, 200), (page, 200)]
-    with patch.object(common, "aw_env", _env), \
-            patch.object(common, "aw_request", _pages(pages)):
-        with pytest.raises(common.AppwriteReadError):
-            common.aw_rows("favs", limit=2, strict=True)
+    with patch.object(common, "sb_env", _env), \
+            patch.object(common, "sb_request", _pages(pages)):
+        with pytest.raises(common.CloudReadError):
+            common.sb_rows("favs", limit=2, strict=True)
+
+
+def test_ids_duplicados_lanzan():
+    pages = [([{"id": "1"}, {"id": "1"}], 200)]
+    with patch.object(common, "sb_env", _env), \
+            patch.object(common, "sb_request", _pages(pages)):
+        with pytest.raises(common.CloudReadError):
+            common.sb_rows("favs", strict=True)
+
+
+def test_fila_no_dict_lanza():
+    pages = [([{"id": "1"}, "no-dict"], 200)]
+    with patch.object(common, "sb_env", _env), \
+            patch.object(common, "sb_request", _pages(pages)):
+        with pytest.raises(common.CloudReadError):
+            common.sb_rows("favs", strict=True)
+
+
+def test_respuesta_no_lista_lanza():
+    """PostgREST responde array; un objeto de error con 200 no cuela."""
+    pages = [({"message": "x"}, 200)]
+    with patch.object(common, "sb_env", _env), \
+            patch.object(common, "sb_request", _pages(pages)):
+        with pytest.raises(common.CloudReadError):
+            common.sb_rows("favs", strict=True)
 
 
 def test_vacio_valido_devuelve_lista_vacia():
-    pages = [({"rows": []}, 200)]
-    with patch.object(common, "aw_env", _env), \
-            patch.object(common, "aw_request", _pages(pages)):
-        assert common.aw_rows("favs", strict=True) == []
+    pages = [([], 200)]
+    with patch.object(common, "sb_env", _env), \
+            patch.object(common, "sb_request", _pages(pages)):
+        assert common.sb_rows("favs", strict=True) == []
 
 
-def test_queries_orden_y_cursor_en_la_url():
-    """limit+orderAsc siempre; cursorAfter solo desde la pagina 2."""
+def test_params_orden_limit_y_cursor():
+    """order=id.asc + limit siempre; id=gt.<ultimo> desde la pagina 2."""
     seen = []
-    it = iter([({"rows": [{"$id": "9"}]}, 200), ({"rows": []}, 200)])
-    def fake2(method, path, body=None, timeout=20):
-        seen.append(path)
+    it = iter([([{"id": "9"}], 200), ([], 200)])
+    def fake2(method, table, params=None, body=None, prefer=None,
+              timeout=20):
+        seen.append((method, table, dict(params)))
         return next(it)
-    with patch.object(common, "aw_env", _env), \
-            patch.object(common, "aw_request", fake2):
-        common.aw_rows("favs", limit=1, strict=True)
+    with patch.object(common, "sb_env", _env), \
+            patch.object(common, "sb_request", fake2):
+        common.sb_rows("favs", limit=1, strict=True)
     assert len(seen) == 2
-    decoded = [[json.loads(urllib.parse.unquote(p.split("=", 1)[1]))
-                for p in path.split("?")[1].split("&")
-                if p.startswith("queries%5B%5D=")]
-               for path in seen]
-    assert decoded[0][:2] == [
-        {"method": "limit", "values": [1]},
-        {"method": "orderAsc", "values": ["$id"]}]
-    assert not any(q["method"] == "cursorAfter" for q in decoded[0])
-    assert {"method": "cursorAfter", "values": ["9"]} in decoded[1]
+    assert seen[0][0] == "GET" and seen[0][1] == "favs"
+    assert seen[0][2] == {"order": "id.asc", "limit": "1"}
+    assert "id" not in seen[0][2]
+    assert seen[1][2] == {"order": "id.asc", "limit": "1",
+                          "id": "gt.9"}
 
 
 def test_sin_config_non_strict_vacio_y_strict_lanza():
-    with patch.object(common, "aw_env", return_value=(None, None, None)):
-        assert common.aw_rows("favs") == []
-        with pytest.raises(common.AppwriteReadError):
-            common.aw_rows("favs", strict=True)
+    with patch.object(common, "sb_env", return_value=("", "")):
+        assert common.sb_rows("favs") == []
+        with pytest.raises(common.CloudReadError):
+            common.sb_rows("favs", strict=True)
+
+
+def test_sb_delete_204_y_404_ok_sin_creds_false():
+    seen = []
+    def fake(method, table, params=None, body=None, prefer=None,
+             timeout=20):
+        seen.append((method, params, prefer))
+        return None, 204
+    with patch.object(common, "sb_env", _env), \
+            patch.object(common, "sb_request", fake):
+        assert common.sb_delete("push_subs", "sub-1") is True
+    assert seen == [("DELETE", {"id": "eq.sub-1"}, "return=minimal")]
+    with patch.object(common, "sb_env", _env), \
+            patch.object(common, "sb_request",
+                         lambda *a, **k: (None, 404)):
+        assert common.sb_delete("push_subs", "sub-1") is True
+    with patch.object(common, "sb_env", return_value=("", "")):
+        assert common.sb_delete("push_subs", "sub-1") is False
 
 
 # ---------- gh_* annotations / step summary ----------

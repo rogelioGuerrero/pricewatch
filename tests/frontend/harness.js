@@ -8,6 +8,7 @@ const ROOT = path.join(__dirname, "..", "..");
 const srcOf = f =>
   fs.readFileSync(path.join(ROOT, "docs", "js", f), "utf8");
 const MODS = ["storage.js", "freshness.js", "state.js", "siman.js",
+              "cloud_rows.js", "sb_auth.js",
               "sync.js", "render.js", "app.js"];
 
 const VOID = new Set(("area base br col embed hr img input link meta "
@@ -294,23 +295,6 @@ const DEMO_D = {
   mis: [], demo: false,
 };
 
-// shape de window.Appwrite: solo lo que sync.js construye/consulta;
-// listRows lo sustituye cada test con su mock
-const APPWRITE_STUB = {
-  Client: class { setEndpoint() { return this; } setProject() { return this; } },
-  Account: class {},
-  TablesDB: class {},
-  Query: {
-    limit: n => ({ q: "limit", n }),
-    orderAsc: f => ({ q: "asc", f }),
-    cursorAfter: c => ({ q: "after", c }),
-  },
-  ID: { unique: (n => () => "u" + (++n))(0) },
-  Permission: { read: u => `read ${u}`, update: u => `update ${u}`,
-                delete: u => `delete ${u}` },
-  Role: { user: u => `user ${u}` },
-};
-
 // makeCtx: DOM + globals de browser stubeados. Nada de fetch real:
 // cualquier intento de red queda registrado en __netCalls y rechaza.
 function makeCtx(opts = {}) {
@@ -374,7 +358,6 @@ function makeCtx(opts = {}) {
     ? { inits: 0, init() { this.inits++;
           return { setOption() {}, resize() {}, on() {}, off() {} }; } }
     : opts.echarts;
-  if (opts.appwrite) ctx.Appwrite = opts.appwrite;
   vm.createContext(ctx);
   return ctx;
 }
@@ -385,4 +368,4 @@ function boot(ctx, files = MODS) {
     vm.runInContext(srcOf(f), ctx, { filename: "docs/js/" + f });
 }
 
-module.exports = { makeCtx, boot, srcOf, MODS, DEMO_D, APPWRITE_STUB, vm };
+module.exports = { makeCtx, boot, srcOf, MODS, DEMO_D, vm };

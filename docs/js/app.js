@@ -333,7 +333,7 @@ document.getElementById("ck-close").onclick = () => dlgCk.close();
 // strip de estado: reintento manual de sync y recuperacion de datos
 // corruptos — siempre visibles fuera del dialogo de cuenta
 document.getElementById("ds-retry").onclick = () => {
-  if (AW.user) syncAll().finally(() => render());
+  if (CLOUD.user) syncAll().finally(() => render());
 };
 const dlgRc = document.getElementById("dlg-recover");
 const openRecover = () => {
@@ -1028,9 +1028,10 @@ const refreshFreshness = () => {
 setTimeout(refreshFreshness,
   Math.max(1, Date.parse(PWData.nextSweep()) - Date.now() + 1));
 // ---- web push: el sweep (GH Action) despierta al dispositivo ----
-// La suscripcion vive en Appwrite push_subs; no requiere cuenta porque
-// la "identidad" es el endpoint mismo — unsubscribe() lo mata en origen
-// y el sender lo poda al recibir 404/410.
+// La suscripcion vive en push_subs de Supabase; el INSERT es anonimo
+// (RLS permite solo INSERT a anon) — la "identidad" es el endpoint
+// mismo: unsubscribe() lo mata en origen y el sender poda filas que
+// devuelven 404/410.
 // El registro va ANTES del IIFE: serviceWorker.ready solo resuelve una
 // vez que el registro de sw.js arranco — si el .ready corria primero y
 // ningun SW estaba registrado (primer arranque), la promesa podia quedar
@@ -1046,9 +1047,14 @@ const VAPID_PUBLIC = "BCe97olK0g7PDhtvuC4BknYtgjzkzSlXv8MJ_Ve-9tMwnagCAU-lQmI1Jt
 const b64u8 = s => Uint8Array.from(
   atob(s.replace(/-/g,"+").replace(/_/g,"/")), c => c.charCodeAt(0));
 const pushBtn = document.getElementById("pushbtn");
+// POST directo a push_subs (fuera del allowlist de tablas
+// autenticadas): apikey publishable, sin sesion de usuario
+const pushSubscribe = CLOUD.ok
+  ? PWCloudRows.pushSubscribe({ url: SB_URL, publishableKey: SB_KEY })
+  : null;
 (async () => {
   if (!("serviceWorker" in navigator) || !("PushManager" in window)
-      || !AW.ok) return;
+      || !pushSubscribe) return;
   const reg = await navigator.serviceWorker.ready;
   const paint = async () => {
     const sub = await reg.pushManager.getSubscription();
@@ -1065,14 +1071,16 @@ const pushBtn = document.getElementById("pushbtn");
       sub = await reg.pushManager.subscribe({userVisibleOnly: true,
         applicationServerKey: b64u8(VAPID_PUBLIC)});
       const j = sub.toJSON();
-      // si la fila no quedo en Appwrite (red caida, no 409 = ya existe)
-      // desactivar la suscripcion: el icono no debe mentir con 🔔
-      // cuando el backend jamas conocio el endpoint
-      const saved = await AW.dbs.createRow({databaseId: AW_DB,
-        tableId: "push_subs", rowId: `sub-${h16(j.endpoint)}`,
-        data: {endpoint: j.endpoint, keys: JSON.stringify(j.keys),
-               ua: navigator.userAgent.slice(0, 240)}})
-        .then(() => true).catch(e => e && e.code === 409);
+      // si la fila no quedo en la nube (red caida; un 409 = ya existe
+      // y TAMBIEN cuenta como exito) desactivar la suscripcion: el
+      // icono no debe mentir con 🔔 cuando el backend jamas conocio
+      // el endpoint
+      const saved = await pushSubscribe({
+        id: `sub-${h16(j.endpoint)}`,
+        endpoint: j.endpoint,
+        keys: JSON.stringify(j.keys),
+        ua: navigator.userAgent.slice(0, 240) })
+        .then(() => true).catch(() => false);
       if (!saved) { await sub.unsubscribe(); return paint(); }
       paint();
     } catch (e) {}
@@ -1086,12 +1094,15 @@ const pushBtn = document.getElementById("pushbtn");
 // borrada) se conserva el namespace del hint — la data de la ultima
 // cuenta ligada sigue usable en este dispositivo.
 (async () => {
-  if (!AW.ok) return;
+  if (!CLOUD.ok) return;
   try {
-    AW.user = await AW.acc.get();
-    PWStore.activate(AW.user.$id);
-    hydrateNS();
-    await syncAll();
+    const s = await CLOUD.auth.restore();
+    if (s) {
+      CLOUD.user = { id: s.userId, email: s.email };
+      PWStore.activate(s.userId);
+      hydrateNS();
+      await syncAll();
+    } else hydrateNS();
   } catch(e) { hydrateNS(); }
   paintAcct();
 })();

@@ -99,7 +99,7 @@ def _make_root(tmp_path):
 
 
 def test_build_mis_privado_nunca_llega_al_payload(tmp_path):
-    """Las compras personales viven en el dispositivo/Appwrite: el
+    """Las compras personales viven en el dispositivo/Supabase: el
     payload publico exporta mis vacio, el archivo fuente privado
     queda intacto byte a byte y su marca nunca aparece en data.json."""
     data, db = _make_root(tmp_path)

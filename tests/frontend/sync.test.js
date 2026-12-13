@@ -4,39 +4,49 @@
 // - compra borrada offline que resucitaba por la lectura remota vieja
 // - delete fallido que perdia el reintento y resucitaba la fila
 // - data local subida automaticamente a otra cuenta al loguear
-// - compra duplicada por reintento con un segundo ID.unique
+// - compra duplicada por reintento con un segundo rid
 // - cambio de cuenta DURANTE un await (respuestas obsoletas no
 //   confirman, no importan ni escriben en el namespace nuevo)
-// - identidad de compra = rid/$id: dos compras identicas son filas
-// Todo contra el mock Appwrite del harness — nunca red real.
+// - identidad de compra = rid/id: dos compras identicas son filas
+// Todo contra el mock CLOUD.rows — nunca red real.
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
-const { makeCtx, boot, DEMO_D, APPWRITE_STUB, vm } =
+const { makeCtx, boot, DEMO_D, vm } =
   require("./harness.js");
 
 const get = (ctx, expr) =>
   JSON.parse(vm.runInContext(`JSON.stringify(${expr})`, ctx));
 
-function context(stored = {}, data = DEMO_D, appwrite = APPWRITE_STUB) {
-  const ctx = makeCtx({ stored, data, appwrite });
+// el init async de app.js (restore -> hydrateNS) corre en microtasks
+// pendientes tras boot: un await posterior lo aterriza EN MEDIO del
+// test y el hydrate relee colecciones — vaciando mutaciones aun no
+// persistidas. Drenarlo aqui fija el orden: seed -> init -> test
+const flushInit = () => new Promise(r => setImmediate(r));
+
+async function context(stored = {}, data = DEMO_D) {
+  const ctx = makeCtx({ stored, data });
   boot(ctx);
+  await flushInit();
   return ctx;
 }
 // simula recarga completa: mismo localStorage, ctx nuevo (los
 // modulos re-evaluan y releen todo el estado persistido)
-const reload = ctx => {
+const reload = async ctx => {
   const stored = Object.fromEntries(ctx.localStorage._mem);
-  const ctx2 = makeCtx({ stored, data: ctx.D,
-                         appwrite: ctx.__appwrite || APPWRITE_STUB });
+  const ctx2 = makeCtx({ stored, data: ctx.D });
   boot(ctx2);
+  await flushInit();
   return ctx2;
 };
-// mock de tablas: semilla remota, registro de llamadas y fallos por
-// tipo; fail.{create,update,delete,get,list} puede ser Error o fn.
-// hooks deja promesas diferidas para probar carreras (kind->promise).
-// `rows` queda capturado EN EL CLOSURE: una request del dueno viejo
-// que responde tarde devuelve SUS filas (no las del mock nuevo) —
-// reproducir la carrera real exige no releer ctx.__remote tras await
+// mock del transporte: semilla remota (filas planas {id,...data}),
+// registro de llamadas y fallos por tipo; fail.{list,get,create,
+// update,delete} puede ser Error o fn. hooks deja promesas diferidas
+// para probar carreras (kind->promise). `rows` queda capturado EN EL
+// CLOSURE: una request del dueno viejo que responde tarde devuelve
+// SUS filas (no las del mock nuevo) — reproducir la carrera real
+// exige no releer ctx.__remote tras await. Las llamadas graban
+// {op, tableId, rowId, data}; el mock respeta opts.isCurrent como el
+// transporte real (list -> null, el resto -> error stale)
 function db(ctx, rows, fail = {}, uid = "u1", hooks = {}) {
   ctx.__calls = [];
   ctx.__remote = rows;             // alias para inspeccion del test
@@ -47,68 +57,75 @@ function db(ctx, rows, fail = {}, uid = "u1", hooks = {}) {
     if (v) throw v instanceof Error ? v : new Error(String(v));
   };
   const wait = async k => { if (hooks[k]) await hooks[k](); };
-  ctx.__dbs = {
-    listRows: async ({ tableId, queries }) => {
+  const stale = o => {
+    if (!(o && o.isCurrent && !o.isCurrent())) return false;
+    const e = new Error("vuelo obsoleto"); e.stale = true;
+    return e;
+  };
+  const find = (t, id) => (rows[t] || []).find(r => r.id === id);
+  ctx.__rows = {
+    list: async (tableId, o) => {
       ctx.__calls.push({ op: "list", tableId });
       await wait("list");
       mayFail("list", tableId);
-      const t = rows[tableId] || [];
-      // cursor simple: cursorAfter devuelve las filas tras ese $id
-      const cur = (queries || []).find(q => q && q.q === "after");
-      const i = cur ? t.findIndex(r => r.$id === cur.c) : -1;
-      const from = i < 0 ? (cur ? t.length : 0) : i + 1;
-      return { rows: t.slice(from, from + 500) };
+      const e = stale(o); if (e) return null;
+      return (rows[tableId] || [])
+        .map(r => { const { id, ...data } = r; return { id, data }; });
     },
-    getRow: async a => {
-      ctx.__calls.push({ op: "get", ...a });
+    get: async (tableId, rowId, o) => {
+      ctx.__calls.push({ op: "get", tableId, rowId });
       await wait("get");
-      mayFail("get", a);
-      const d = (rows[a.tableId] || []).find(r => r.$id === a.rowId);
-      if (!d) { const e = new Error("no existe"); e.code = 404; throw e; }
-      return d;
+      mayFail("get", { tableId, rowId });
+      const e = stale(o); if (e) throw e;
+      const d = find(tableId, rowId);
+      if (!d) { const x = new Error("no existe"); x.code = 404; throw x; }
+      const { id, ...data } = d;
+      return { id, data };
     },
-    createRow: async a => {
-      ctx.__calls.push({ op: "create", ...a });
+    create: async (tableId, rowId, data, o) => {
+      ctx.__calls.push({ op: "create", tableId, rowId, data });
       await wait("create");
-      mayFail("create", a);
-      const t = (rows[a.tableId] ||= []);
-      if (t.some(r => r.$id === a.rowId)) {
-        const e = new Error("dup"); e.code = 409; throw e;
+      mayFail("create", { tableId, rowId, data });
+      const e = stale(o); if (e) throw e;
+      const t = (rows[tableId] ||= []);
+      if (t.some(r => r.id === rowId)) {
+        const x = new Error("dup"); x.code = 409; throw x;
       }
-      t.push({ $id: a.rowId, ...a.data });
-      return { $id: a.rowId };
+      t.push({ id: rowId, ...data });
+      return { id: rowId, data };
     },
-    updateRow: async a => {
-      ctx.__calls.push({ op: "update", ...a });
+    update: async (tableId, rowId, data, o) => {
+      ctx.__calls.push({ op: "update", tableId, rowId, data });
       await wait("update");
-      mayFail("update", a);
-      const t = rows[a.tableId] || [];
-      const i = t.findIndex(r => r.$id === a.rowId);
-      if (i < 0) { const e = new Error("no existe"); e.code = 404; throw e; }
-      Object.assign(t[i], a.data);
-      return {};
+      mayFail("update", { tableId, rowId, data });
+      const e = stale(o); if (e) throw e;
+      const d = find(tableId, rowId);
+      if (!d) { const x = new Error("no existe"); x.code = 404; throw x; }
+      Object.assign(d, data);
+      return { id: rowId, data };
     },
-    deleteRow: async a => {
-      ctx.__calls.push({ op: "delete", ...a });
+    remove: async (tableId, rowId, o) => {
+      ctx.__calls.push({ op: "delete", tableId, rowId });
       await wait("delete");
-      mayFail("delete", a);
-      const t = rows[a.tableId] || [];
-      const i = t.findIndex(r => r.$id === a.rowId);
-      if (i < 0) { const e = new Error("no existe"); e.code = 404; throw e; }
+      mayFail("delete", { tableId, rowId });
+      const e = stale(o); if (e) throw e;
+      const t = rows[tableId] || [];
+      const i = t.findIndex(r => r.id === rowId);
+      if (i < 0) { const x = new Error("no existe"); x.code = 404; throw x; }
       t.splice(i, 1);
-      return {};
+      return undefined;
     },
   };
-  vm.runInContext("AW.dbs = __dbs", ctx);
+  vm.runInContext("CLOUD.rows = __rows", ctx);
   // mismo orden que doAuth: ligar namespace, rehidratar, user activo
   vm.runInContext(
-    `AW.user = {$id:'${uid}', email:'${uid}@x.sv'};`
+    `CLOUD.user = {id:'${uid}', email:'${uid}@x.sv'};`
     + ` PWStore.activate('${uid}'); hydrateNS()`, ctx);
   return ctx;
 }
 const switchTo = (ctx, uid) =>
   vm.runInContext(
-    `AW.user = {$id:'${uid}', email:'${uid}@x.sv'};`
+    `CLOUD.user = {id:'${uid}', email:'${uid}@x.sv'};`
     + ` PWStore.activate('${uid}'); hydrateNS()`, ctx);
 // promesa diferida controlada manualmente: go resuelve, bad rechaza
 const gate = () => { let go, bad;
@@ -117,13 +134,13 @@ const gate = () => { let go, bad;
                      return { p, go, bad }; };
 
 test("compra borrada offline: sync intenta DELETE y no resucita", async () => {
-  const ctx = context({
+  const ctx = await context({
     "pw-uid-hint": "u1",
     "pw:user:u1:pw-compras": "[]",
     "pw:user:u1:pw-sync-snap":
       JSON.stringify({ compras: ["111|2026-10-01|10"] }),
   });
-  db(ctx, { compras: [{ $id: "p1", sku: "111", paid: 10,
+  db(ctx, { compras: [{ id: "p1", sku: "111", paid: 10,
                         date: "2026-10-01" }] });
   await vm.runInContext("syncAll()", ctx);
   const dels = ctx.__calls.filter(c => c.op === "delete");
@@ -137,7 +154,7 @@ test("compra borrada offline: sync intenta DELETE y no resucita", async () => {
 });
 
 test("dos compras identicas con rid distinto: borrar una deja la otra", async () => {
-  const ctx = context({
+  const ctx = await context({
     "pw-uid-hint": "u1",
     "pw:user:u1:pw-compras": JSON.stringify([
       { sku: "111", paid: 10, date: "2026-10-01", rid: "p1" },
@@ -145,7 +162,7 @@ test("dos compras identicas con rid distinto: borrar una deja la otra", async ()
     "pw:user:u1:pw-sync-snap":
       JSON.stringify({ compras: ["p1", "p2"] }),
   });
-  const row = id => ({ $id: id, sku: "111", paid: 10,
+  const row = id => ({ id: id, sku: "111", paid: 10,
                        date: "2026-10-01" });
   db(ctx, { compras: [row("p1"), row("p2")] });
   await vm.runInContext("syncAll()", ctx);
@@ -156,25 +173,25 @@ test("dos compras identicas con rid distinto: borrar una deja la otra", async ()
     + " COMPRAS.splice(i,1); saveCompras();"
     + " await compraDown('p2'); })()", ctx);
   assert.equal(ctx.__remote.compras.length, 1);
-  assert.equal(ctx.__remote.compras[0].$id, "p1");
+  assert.equal(ctx.__remote.compras[0].id, "p1");
   await vm.runInContext("syncAll()", ctx);
   const left = get(ctx, "COMPRAS");
   assert.equal(left.length, 1);
   assert.equal(left[0].rid, "p1", "p1 intacta, p2 no resucito");
   // recarga: las dos identidades siguen distinguidas
-  const ctx2 = reload(ctx);
+  const ctx2 = await reload(ctx);
   db(ctx2, ctx.__remote);
   assert.equal(get(ctx2, "COMPRAS.length"), 1);
   assert.equal(get(ctx2, "COMPRAS[0].rid"), "p1");
 });
 
 test("fav delete fallido: tombstone persiste y el retry borra la fila", async () => {
-  const ctx = context({
+  const ctx = await context({
     "pw-uid-hint": "u1",
     "pw:user:u1:pw-favs": '["111"]',
     "pw:user:u1:pw-sync-snap": JSON.stringify({ favs: ["111"] }),
   });
-  db(ctx, { favs: [{ $id: "u1-111", sku: "111" }] },
+  db(ctx, { favs: [{ id: "111", sku: "111" }] },
      { delete: new Error("sin senal") });
   // mismo orden que toggleFav en la UI: local persiste primero,
   // luego la intencion remota entra al outbox
@@ -186,8 +203,8 @@ test("fav delete fallido: tombstone persiste y el retry borra la fila", async ()
   assert.equal(get(ctx, "OUTBOX.length"), 1,
     "la intencion quedo en el outbox (tombstone durable)");
   // recarga: el tombstone sigue ahi y el proximo sync lo reintenta
-  const ctx2 = reload(ctx);
-  db(ctx2, { favs: [{ $id: "u1-111", sku: "111" }] });
+  const ctx2 = await reload(ctx);
+  db(ctx2, { favs: [{ id: "111", sku: "111" }] });
   assert.equal(get(ctx2, "OUTBOX.length"), 1, "tombstone tras reload");
   await vm.runInContext("syncAll()", ctx2);
   assert.equal(ctx2.__remote.favs.length, 0, "reintento borro la fila");
@@ -199,14 +216,14 @@ test("fav delete fallido: tombstone persiste y el retry borra la fila", async ()
 
 test("delete generico via outbox: watch y target sobreviven reload", async () => {
   // watch: fila remota existe, el delete falla una vez
-  const ctx = context({
+  const ctx = await context({
     "pw-uid-hint": "u1",
     "pw:user:u1:pw-siman-watch": '[{"q":"zapato","talla":"L"}]',
     "pw:user:u1:pw-sync-snap":
       JSON.stringify({ watch: ["zapato|L"] }),
   });
-  const wid = await vm.runInContext("`u1-${h16('zapato|L')}`", ctx);
-  db(ctx, { siman_watch: [{ $id: wid, q: "zapato", talla: "L",
+  const wid = await vm.runInContext("rowIdOf('zapato|L')", ctx);
+  db(ctx, { siman_watch: [{ id: wid, q: "zapato", talla: "L",
                             filtro: "" }] },
      { delete: new Error("caido") });
   await vm.runInContext(
@@ -214,94 +231,95 @@ test("delete generico via outbox: watch y target sobreviven reload", async () =>
     + " await watchDown('zapato','L'); })()", ctx);
   assert.equal(ctx.__remote.siman_watch.length, 1);
   assert.equal(get(ctx, "OUTBOX.length"), 1);
-  const ctx2 = reload(ctx);
-  db(ctx2, { siman_watch: [{ $id: wid, q: "zapato", talla: "L",
+  const ctx2 = await reload(ctx);
+  db(ctx2, { siman_watch: [{ id: wid, q: "zapato", talla: "L",
                              filtro: "" }] });
   await vm.runInContext("syncAll()", ctx2);
   assert.equal(ctx2.__remote.siman_watch.length, 0);
   assert.deepEqual(get(ctx2, "SWATCH"), []);
 
   // target: mismo camino generico
-  const ctx3 = context({
+  const ctx3 = await context({
     "pw-uid-hint": "u1",
     "pw:user:u1:pw-targets": '{"111":500}',
     "pw:user:u1:pw-sync-snap": JSON.stringify({ targets: ["111"] }),
   });
-  db(ctx3, { targets: [{ $id: "u1-111", sku: "111", target: 500 }] },
+  db(ctx3, { targets: [{ id: "111", sku: "111", target: 500 }] },
      { delete: new Error("caido") });
   await vm.runInContext(
     "(async () => { delete TARGETS['111']; saveTargets();"
     + " await tgtDel('111'); })()", ctx3);
   assert.equal(get(ctx3, "OUTBOX.length"), 1);
-  const ctx4 = reload(ctx3);
-  db(ctx4, { targets: [{ $id: "u1-111", sku: "111", target: 500 }] });
+  const ctx4 = await reload(ctx3);
+  db(ctx4, { targets: [{ id: "111", sku: "111", target: 500 }] });
   await vm.runInContext("syncAll()", ctx4);
   assert.equal(ctx4.__remote.targets.length, 0);
   assert.deepEqual(get(ctx4, "TARGETS"), {});
 });
 
 test("compra: respuesta perdida + retry 409 = una sola fila, mismo rid", async () => {
-  let idCalls = 0;
-  const stub = { ...APPWRITE_STUB,
-    ID: { unique: () => { idCalls++; return "rid-" + idCalls; } } };
   const ctx = makeCtx({ stored: { "pw-uid-hint": "u1" },
-                        data: DEMO_D, appwrite: stub });
+                        data: DEMO_D });
   boot(ctx);
-  ctx.__appwrite = stub;
+  await flushInit();
   let first = true;
   ctx.__calls = [];
   ctx.__remote = { compras: [] };
-  ctx.__dbs = {
-    listRows: async ({ tableId }) =>
-      ({ rows: ctx.__remote[tableId] || [] }),
-    getRow: async a => {
-      const d = (ctx.__remote[a.tableId] || [])
-        .find(r => r.$id === a.rowId);
+  ctx.__rows = {
+    list: async tableId =>
+      (ctx.__remote[tableId] || [])
+        .map(r => { const { id, ...data } = r; return { id, data }; }),
+    get: async (tableId, rowId) => {
+      ctx.__calls.push({ op: "get", tableId, rowId });
+      const d = (ctx.__remote[tableId] || [])
+        .find(r => r.id === rowId);
       if (!d) { const e = new Error("nf"); e.code = 404; throw e; }
-      return d;
+      const { id, ...data } = d;
+      return { id, data };
     },
-    createRow: async a => {
-      ctx.__calls.push({ op: "create", ...a });
+    create: async (tableId, rowId, data) => {
+      ctx.__calls.push({ op: "create", tableId, rowId });
       if (first) {
         first = false;
         // la fila SI se creo pero la respuesta "se perdio"
-        ctx.__remote.compras.push({ $id: a.rowId, ...a.data });
+        ctx.__remote.compras.push({ id: rowId, ...data });
         throw new Error("timeout de respuesta");
       }
       const e = new Error("dup"); e.code = 409; throw e;
     },
-    updateRow: async () => ({}),
-    deleteRow: async () => ({}),
+    update: async () => ({}),
+    remove: async () => undefined,
   };
   vm.runInContext(
-    "AW.user = {$id:'u1'}; AW.dbs = __dbs;"
+    "CLOUD.user = {id:'u1'}; CLOUD.rows = __rows;"
     + " PWStore.activate('u1'); hydrateNS()", ctx);
   const r = await vm.runInContext(
     "(async () => { const c = {sku:'111',paid:10,date:'2026-01-01'};"
     + " COMPRAS.push(c); const d = await compraUp(c);"
     + " return {rid:c.rid, pend:d.pending}; })()", ctx);
-  assert.equal(r.rid, "rid-1", "rid estable asignado una vez");
+  assert.match(r.rid, /^r[0-9a-z]+$/, "rid propio asignado una vez");
   assert.equal(r.pend, true, "la respuesta perdida deja el op pendiente");
   assert.equal(ctx.__remote.compras.length, 1);
   // reload + retry: reusa el mismo rid, el 409 se VERIFICA y confirma
-  // — jamas un segundo ID.unique ni una segunda fila remota
-  const ctx2 = reload(ctx);
+  // — jamas un segundo rid ni una segunda fila remota
+  const ctx2 = await reload(ctx);
   db(ctx2, { compras: ctx.__remote.compras });
   await vm.runInContext("syncAll()", ctx2);
   assert.equal(ctx2.__remote.compras.length, 1, "una sola fila remota");
   assert.equal(ctx2.__calls.filter(c => c.op === "create"
-    && c.rowId === "rid-1").length >= 1, true, "reintento con mismo rid");
+    && c.rowId === r.rid).length >= 1, true, "reintento con mismo rid");
   assert.ok(ctx2.__calls.some(c => c.op === "get"
-    && c.rowId === "rid-1"), "el 409 se verifico con getRow");
+    && c.rowId === r.rid), "el 409 se verifico con get");
   assert.equal(get(ctx2, "OUTBOX.length"), 0, "confirmado tras verificar");
-  assert.equal(idCalls, 1, "jamis se genero un segundo rid");
+  assert.equal(ctx2.__remote.compras[0].id, r.rid,
+    "jamis se genero un segundo rid");
 });
 
 test("409 de otra fila: no se confirma, la intencion se retiene", async () => {
-  const ctx = context({ "pw-uid-hint": "u1" });
+  const ctx = await context({ "pw-uid-hint": "u1" });
   // remoto tiene rid-1 con datos DISTINTOS: un create que choque no
   // es "ya subi la mia" — es conflicto real y queda pendiente
-  db(ctx, { compras: [{ $id: "rid-1", sku: "999", paid: 50,
+  db(ctx, { compras: [{ id: "rid-1", sku: "999", paid: 50,
                         date: "2020-01-01" }] });
   const r = await vm.runInContext(
     "(async () => { const c = {sku:'111',paid:10,date:'2026-01-01',"
@@ -313,7 +331,7 @@ test("409 de otra fila: no se confirma, la intencion se retiene", async () => {
 });
 
 test("fav pendiente sobrevive lectura caida; snap no lo marca borrado", async () => {
-  const ctx = context({ "pw-uid-hint": "u1",
+  const ctx = await context({ "pw-uid-hint": "u1",
                         "pw:user:u1:pw-favs": '["111"]' });
   db(ctx, {}, { list: () => true });
   await vm.runInContext("syncAll()", ctx);
@@ -325,7 +343,7 @@ test("fav pendiente sobrevive lectura caida; snap no lo marca borrado", async ()
 });
 
 test("tabla opcional ilegible conserva su data local", async () => {
-  const ctx = context({
+  const ctx = await context({
     "pw-uid-hint": "u1",
     "pw:user:u1:pw-siman-watch": '[{"q":"zapato"}]',
     "pw:user:u1:pw-siman-mute": '["regla|x"]',
@@ -340,11 +358,11 @@ test("tabla opcional ilegible conserva su data local", async () => {
 });
 
 test("syncAll concurrente: un solo vuelo compartido", async () => {
-  const ctx = context({ "pw-uid-hint": "u1" });
+  const ctx = await context({ "pw-uid-hint": "u1" });
   let calls = 0;
   db(ctx, {});
-  const orig = ctx.__dbs.listRows;
-  ctx.__dbs.listRows = async a => { calls++; return orig(a); };
+  const orig = ctx.__rows.list;
+  ctx.__rows.list = async (t, o) => { calls++; return orig(t, o); };
   // dos llamadas concurrentes comparten el mismo vuelo: las tablas
   // se leen UNA sola vez (syncAll es async — cada llamada devuelve
   // su propia envoltura del mismo _syncing interno)
@@ -355,7 +373,7 @@ test("syncAll concurrente: un solo vuelo compartido", async () => {
 });
 
 test("cambio de cuenta jamas procesa el outbox del otro usuario", async () => {
-  const ctx = context();
+  const ctx = await context();
   db(ctx, {}, { create: new Error("sin senal") }, "u-a");
   // op pendiente de u-a (el create fallo, queda retenido)
   await vm.runInContext(
@@ -367,12 +385,12 @@ test("cambio de cuenta jamas procesa el outbox del otro usuario", async () => {
   db(ctx, {}, {}, "u-b");
   await vm.runInContext("syncAll()", ctx);
   assert.equal(ctx.__calls.filter(c =>
-    c.op === "create" && c.rowId === "u-a-111").length, 0,
+    c.op === "create" && c.rowId === "111").length, 0,
     "nunca se ejecuto el op del usuario A");
 });
 
 test("create de A obsoleto tras cambio: no confirma en B ni manda mas", async () => {
-  const ctx = context();
+  const ctx = await context();
   const g = gate();
   db(ctx, {}, {}, "u-a", { create: () => g.p });
   // el create de A queda bloqueado a mitad de request
@@ -392,23 +410,23 @@ test("create de A obsoleto tras cambio: no confirma en B ni manda mas", async ()
   // el sync de B corre limpio y no incluye requests del outbox de A
   await vm.runInContext("syncAll()", ctx);
   assert.equal(ctx.__calls.filter(c =>
-    c.op === "create" && c.rowId === "u-a-111").length, 0);
+    c.op === "create" && c.rowId === "111").length, 0);
   // la intencion de A sigue guardada en SU namespace (reintentable)
-  const ctxA = reload(ctx);
+  const ctxA = await reload(ctx);
   switchTo(ctxA, "u-a");
   assert.equal(get(ctxA, "OUTBOX.length"), 1,
     "el op de A sobrevivio en su propio namespace");
 });
 
 test("lecturas de A obsoletas no importan nada a B", async () => {
-  const ctx = context();
+  const ctx = await context();
   const g = gate();
   // la pagina 1 de compras trae 500+ filas DE A: al resolverse tarde
   // el sync jamas pide pagina 2 ni importa nada al namespace de B
   const comprasA = Array.from({ length: 501 },
-    (_, i) => ({ $id: "pa" + i, sku: "s" + i, paid: 1,
+    (_, i) => ({ id: "pa" + i, sku: "s" + i, paid: 1,
                  date: "2026-01-01" }));
-  db(ctx, { favs: [{ $id: "u-a-111", sku: "111" }],
+  db(ctx, { favs: [{ id: "111", sku: "111" }],
             compras: comprasA }, {}, "u-a", { list: () => g.p });
   const s = vm.runInContext("syncAll()", ctx);
   await new Promise(r => setImmediate(r));
@@ -431,7 +449,7 @@ test("lecturas de A obsoletas no importan nada a B", async () => {
 });
 
 test("upsert de A obsoleto: su 404 jamas dispara create bajo B", async () => {
-  const ctx = context();
+  const ctx = await context();
   const g = gate();
   db(ctx, {}, {}, "u-a", { update: () => g.p });
   const op = vm.runInContext(
@@ -451,7 +469,7 @@ test("upsert de A obsoleto: su 404 jamas dispara create bajo B", async () => {
 });
 
 test("create de A obsoleto: su 409 jamas dispara getRow bajo B", async () => {
-  const ctx = context();
+  const ctx = await context();
   const g = gate();
   db(ctx, {}, {}, "u-a", { create: () => g.p });
   const op = vm.runInContext(
@@ -469,8 +487,8 @@ test("create de A obsoleto: su 409 jamas dispara getRow bajo B", async () => {
 });
 
 test("tabla opcional caida no impide importar la tabla sana", async () => {
-  const ctx = context({ "pw-uid-hint": "u1" });
-  db(ctx, { favs: [{ $id: "u1-999", sku: "999" }] },
+  const ctx = await context({ "pw-uid-hint": "u1" });
+  db(ctx, { favs: [{ id: "999", sku: "999" }] },
      { list: t => t === "siman_watch" });
   await vm.runInContext("syncAll()", ctx);
   assert.deepEqual(get(ctx, "[...FAV]"), ["999"],
@@ -480,7 +498,7 @@ test("tabla opcional caida no impide importar la tabla sana", async () => {
 });
 
 test("A -> B -> A: cada cuenta ve solo lo suyo", async () => {
-  const ctx = context();
+  const ctx = await context();
   db(ctx, {}, {}, "u-a");
   await vm.runInContext(
     "(async () => { FAV.add('111'); await favUp('111'); saveFavs(); })()",
@@ -499,7 +517,7 @@ test("A -> B -> A: cada cuenta ve solo lo suyo", async () => {
 });
 
 test("login de otra cuenta no sube la data guest automaticamente", async () => {
-  const ctx = context({ "pw-favs": '["111"]' });
+  const ctx = await context({ "pw-favs": '["111"]' });
   db(ctx, {}, {}, "u-b");
   await vm.runInContext("syncAll()", ctx);
   assert.equal(ctx.__calls.filter(c => c.op === "create").length, 0,
@@ -510,15 +528,15 @@ test("login de otra cuenta no sube la data guest automaticamente", async () => {
 });
 
 test("importar guest: rid nuevo por cuenta, sin duplicar ni borrar", async () => {
-  const ctx = context({
+  const ctx = await context({
     "pw-favs": '["111"]',
     "pw-compras": JSON.stringify([
       { sku: "111", paid: 10, date: "2026-01-01", rid: "g-rid" },
       { sku: "111", paid: 10, date: "2026-01-01" }]),
     "pw-targets": '{"111":500}',
   });
-  db(ctx, { favs: [{ $id: "u-b-999", sku: "999" }],
-            targets: [{ $id: "u-b-111", sku: "111", target: 800 }] },
+  db(ctx, { favs: [{ id: "999", sku: "999" }],
+            targets: [{ id: "111", sku: "111", target: 800 }] },
       {}, "u-b");
   await vm.runInContext("syncAll()", ctx);
   assert.deepEqual(get(ctx, "[...FAV].sort()"), ["999"]);
@@ -543,12 +561,12 @@ test("importar guest: rid nuevo por cuenta, sin duplicar ni borrar", async () =>
 });
 
 test("merge: upsert local pendiente sobrevive borrado remoto", async () => {
-  const ctx = context({
+  const ctx = await context({
     "pw-uid-hint": "u1",
     "pw:user:u1:pw-targets": '{"111":1200}',
     "pw:user:u1:pw-sync-snap": JSON.stringify({ targets: ["111"] }),
     "pw:user:u1:pw-outbox": JSON.stringify([{
-      id: "op-x", uid: "u1", tableId: "targets", rowId: "u1-111",
+      id: "op-x", uid: "u1", tableId: "targets", rowId: "111",
       kind: "upsert", key: "111",
       data: { sku: "111", target: 1200 }, createdAt: "2026-11-10",
       attempts: 1 }]),
@@ -563,15 +581,15 @@ test("merge: upsert local pendiente sobrevive borrado remoto", async () => {
 });
 
 test("merge: targets/seen existentes importan updates remotos", async () => {
-  const ctx = context({
+  const ctx = await context({
     "pw-uid-hint": "u1",
     "pw:user:u1:pw-targets": '{"111":1000}',
     "pw:user:u1:pw-siman-seen": '{"r1":5}',
     "pw:user:u1:pw-sync-snap": JSON.stringify({
       targets: ["111"], seen: ["r1"] }),
   });
-  db(ctx, { targets: [{ $id: "u1-111", sku: "111", target: 800 }],
-            siman_seen: [{ $id: "u1-x", tkey: "r1", price: 8 }] });
+  db(ctx, { targets: [{ id: "111", sku: "111", target: 800 }],
+            siman_seen: [{ id: "r1", tkey: "r1", price: 8 }] });
   await vm.runInContext("syncAll()", ctx);
   assert.equal(get(ctx, "TARGETS['111']"), 800,
     "target cambiado en otro dispositivo si actualiza");
@@ -579,17 +597,17 @@ test("merge: targets/seen existentes importan updates remotos", async () => {
 });
 
 test("merge: seen local pendiente no se pisa por remoto mayor", async () => {
-  const ctx = context({
+  const ctx = await context({
     "pw-uid-hint": "u1",
     "pw:user:u1:pw-siman-seen": '{"r1":4}',
     "pw:user:u1:pw-sync-snap": JSON.stringify({ seen: ["r1"] }),
     "pw:user:u1:pw-outbox": JSON.stringify([{
-      id: "op-s", uid: "u1", tableId: "siman_seen", rowId: "u1-h1",
+      id: "op-s", uid: "u1", tableId: "siman_seen", rowId: "r1",
       kind: "upsert", key: "r1",
       data: { tkey: "r1", price: 4 }, createdAt: "2026-11-10",
       attempts: 0 }]),
   });
-  db(ctx, { siman_seen: [{ $id: "u1-h1", tkey: "r1", price: 8 }] },
+  db(ctx, { siman_seen: [{ id: "r1", tkey: "r1", price: 8 }] },
      { update: new Error("caido") });
   await vm.runInContext("syncAll()", ctx);
   assert.equal(get(ctx, "SSEEN['r1']"), 4,
@@ -597,7 +615,7 @@ test("merge: seen local pendiente no se pisa por remoto mayor", async () => {
 });
 
 test("outbox reentrante: delete durante create pendiente drena", async () => {
-  const ctx = context({ "pw-uid-hint": "u1" });
+  const ctx = await context({ "pw-uid-hint": "u1" });
   const g = gate();
   db(ctx, {}, {}, "u1", { create: () => g.p });
   const done = vm.runInContext(
@@ -619,7 +637,7 @@ test("outbox reentrante: delete durante create pendiente drena", async () => {
 });
 
 test("outbox reentrante: upsert cambiado durante await gana el ultimo", async () => {
-  const ctx = context({ "pw-uid-hint": "u1" });
+  const ctx = await context({ "pw-uid-hint": "u1" });
   const g = gate();
   db(ctx, {}, {}, "u1", { update: () => g.p });
   const done = vm.runInContext(
@@ -638,7 +656,7 @@ test("outbox reentrante: upsert cambiado durante await gana el ultimo", async ()
 });
 
 test("estado de cuenta: no dice sincronizado solo por tener sesion", async () => {
-  const ctx = context();
+  const ctx = await context();
   db(ctx, {});
   vm.runInContext("paintAcct()", ctx);
   assert.equal(ctx.__doc.getElementById("lg-who").textContent,
@@ -651,7 +669,7 @@ test("estado de cuenta: no dice sincronizado solo por tener sesion", async () =>
 });
 
 test("sync completo exitoso: estado ok sin ruido en el strip", async () => {
-  const ctx = context();
+  const ctx = await context();
   db(ctx, {});
   await vm.runInContext("syncAll()", ctx);
   assert.equal(get(ctx, "SYNC.state"), "ok");
@@ -660,14 +678,14 @@ test("sync completo exitoso: estado ok sin ruido en el strip", async () => {
 });
 
 test("compra ambigua: tuple heredado con 2 filas remotas = revisar", async () => {
-  const ctx = context({
+  const ctx = await context({
     "pw-uid-hint": "u1",
     "pw:user:u1:pw-compras": JSON.stringify([
       { sku: "111", paid: 10, date: "2026-10-01", rid: "p1" }]),
     "pw:user:u1:pw-sync-snap":
       JSON.stringify({ compras: ["111|2026-10-01|10"] }),
   });
-  const row = id => ({ $id: id, sku: "111", paid: 10,
+  const row = id => ({ id: id, sku: "111", paid: 10,
                        date: "2026-10-01" });
   db(ctx, { compras: [row("p1"), row("p2")] });
   await vm.runInContext("syncAll()", ctx);
@@ -690,11 +708,11 @@ test("compra ambigua: tuple heredado con 2 filas remotas = revisar", async () =>
 });
 
 test("watch upsert: filtro local llega aunque la fila ya exista", async () => {
-  const ctx = context({ "pw-uid-hint": "u1" });
-  const wid = await vm.runInContext("`u1-${h16('zapato|L')}`", ctx);
+  const ctx = await context({ "pw-uid-hint": "u1" });
+  const wid = await vm.runInContext("rowIdOf('zapato|L')", ctx);
   // la fila ya existe remota con filtro distinto: upsert lleva el
   // deseado local en vez de confirmar a ciegas
-  db(ctx, { siman_watch: [{ $id: wid, q: "zapato", talla: "L",
+  db(ctx, { siman_watch: [{ id: wid, q: "zapato", talla: "L",
                             filtro: "" }] });
   await vm.runInContext(
     "(async () => { SWATCH = [{q:'zapato',talla:'L',solo:['M']}];"
@@ -704,21 +722,21 @@ test("watch upsert: filtro local llega aunque la fila ya exista", async () => {
     "el filtro local gano en la fila existente");
 });
 
-// ---- cuenta ligada offline (hint uid, AW.user=null) ----
+// ---- cuenta ligada offline (hint uid, CLOUD.user=null) ----
 // arrancar sin red conserva PWStore.currentUser()=A sin sesion: una
 // mutacion local DEBE encolar la intencion para ESA cuenta — sin op
 // pendiente, el login posterior lee el remoto viejo y applyRemote
 // pisa el cambio local (el bug que motiva todo esto)
 
 test("offline-bound: target edit encola y login confirma el 1200", async () => {
-  const ctx = context({
+  const ctx = await context({
     "pw-uid-hint": "u1",
     "pw:user:u1:pw-targets": '{"111":1000}',
     "pw:user:u1:pw-sync-snap": JSON.stringify({ targets: ["111"] }),
   });
   // sin sesion, cuenta ligada por hint
   assert.equal(get(ctx, "PWStore.currentUser()"), "u1");
-  assert.equal(get(ctx, "AW.user"), null);
+  assert.equal(get(ctx, "CLOUD.user"), null);
   await vm.runInContext(
     "(async () => { TARGETS['111'] = 1200; saveTargets();"
     + " await tgtSet('111',1200); })()", ctx);
@@ -726,15 +744,15 @@ test("offline-bound: target edit encola y login confirma el 1200", async () => {
     "la intencion se encolo durable aun sin sesion");
   assert.equal(get(ctx, "OUTBOX[0].uid"), "u1",
     "el op pertenece a la cuenta ligada, nunca a un uid adivinado");
-  assert.equal(get(ctx, "OUTBOX[0].rowId"), "u1-111");
+  assert.equal(get(ctx, "OUTBOX[0].rowId"), "111");
   assert.equal(get(ctx, "OUTBOX[0].kind"), "upsert");
   // recarga offline: la intencion y el valor sobreviven
-  const ctx2 = reload(ctx);
+  const ctx2 = await reload(ctx);
   assert.equal(get(ctx2, "TARGETS['111']"), 1200);
   assert.equal(get(ctx2, "OUTBOX.length"), 1, "op tras reload");
   // login de la MISMA cuenta con remoto viejo: el op drena primero —
   // el 1000 remoto jamas pisa el 1200 local
-  db(ctx2, { targets: [{ $id: "u1-111", sku: "111", target: 1000 }] });
+  db(ctx2, { targets: [{ id: "111", sku: "111", target: 1000 }] });
   await vm.runInContext("syncAll()", ctx2);
   assert.equal(ctx2.__remote.targets[0].target, 1200,
     "remoto actualizado al valor local");
@@ -745,7 +763,7 @@ test("offline-bound: target edit encola y login confirma el 1200", async () => {
 });
 
 test("offline-bound: seen y filtro watch encolan sin sesion", async () => {
-  const ctx = context({
+  const ctx = await context({
     "pw-uid-hint": "u1",
     "pw:user:u1:pw-siman-seen": '{"r1":5}',
     "pw:user:u1:pw-siman-watch": '[{"q":"zapato","talla":"L"}]',
@@ -759,11 +777,11 @@ test("offline-bound: seen y filtro watch encolan sin sesion", async () => {
   assert.equal(ops.length, 2, "ambas intenciones encoladas offline");
   assert.ok(ops.every(o => o.uid === "u1"),
     "todas son de la cuenta ligada");
-  const sid = await vm.runInContext("`u1-${h16('r1')}`", ctx);
-  const wid = await vm.runInContext("`u1-${h16('zapato|L')}`", ctx);
-  const ctx2 = reload(ctx);
-  db(ctx2, { siman_seen: [{ $id: sid, tkey: "r1", price: 5 }],
-             siman_watch: [{ $id: wid, q: "zapato", talla: "L",
+  const sid = await vm.runInContext("rowIdOf('r1')", ctx);
+  const wid = await vm.runInContext("rowIdOf('zapato|L')", ctx);
+  const ctx2 = await reload(ctx);
+  db(ctx2, { siman_seen: [{ id: sid, tkey: "r1", price: 5 }],
+             siman_watch: [{ id: wid, q: "zapato", talla: "L",
                              filtro: "" }] });
   await vm.runInContext("syncAll()", ctx2);
   assert.equal(ctx2.__remote.siman_seen[0].price, 8,
@@ -777,7 +795,7 @@ test("offline-bound: seen y filtro watch encolan sin sesion", async () => {
 });
 
 test("offline-bound: login de otra cuenta no procesa la cola de A", async () => {
-  const ctx = context({ "pw-uid-hint": "u1",
+  const ctx = await context({ "pw-uid-hint": "u1",
                         "pw:user:u1:pw-targets": '{"111":1000}' });
   await vm.runInContext(
     "(async () => { TARGETS['111'] = 1200; saveTargets();"
@@ -790,7 +808,7 @@ test("offline-bound: login de otra cuenta no procesa la cola de A", async () => 
     "B ve su propio namespace (vacio)");
   await vm.runInContext("syncAll()", ctx);
   assert.equal(ctx.__calls.filter(c =>
-    (c.op === "update" || c.op === "create") && c.rowId === "u1-111")
+    (c.op === "update" || c.op === "create") && c.rowId === "111")
     .length, 0, "ningun request del op de A bajo la sesion de B");
   assert.equal(
     JSON.parse(ctx.localStorage.getItem("pw:user:u1:pw-outbox")).length,
@@ -798,7 +816,7 @@ test("offline-bound: login de otra cuenta no procesa la cola de A", async () => 
 });
 
 test("guest: mutaciones locales jamas encolan ni se suben", async () => {
-  const ctx = context();       // sin hint ni sesion: guest puro
+  const ctx = await context();       // sin hint ni sesion: guest puro
   const r = await vm.runInContext(
     "(async () => { FAV.add('111'); saveFavs();"
     + " const a = await favUp('111');"
@@ -814,7 +832,7 @@ test("guest: mutaciones locales jamas encolan ni se suben", async () => {
     "ni siquiera se persiste un outbox guest");
   assert.equal(r.pend, true, "la compra guest queda local (pendiente)");
   // login posterior: nada del guest se sube sin importacion explicita
-  const ctx2 = reload(ctx);
+  const ctx2 = await reload(ctx);
   db(ctx2, {}, {}, "u9");
   await vm.runInContext("syncAll()", ctx2);
   assert.equal(ctx2.__calls.filter(c =>
@@ -834,11 +852,11 @@ test("dataset publico no siembra watches en guest ni en cuenta B", async () => {
     siman: { items: [], events: [],
              watches: [{ q: "seed-del-dataset", talla: "L" }] } };
   // guest puro: el dataset no es estado
-  const ctx = context({}, d);
+  const ctx = await context({}, d);
   assert.deepEqual(get(ctx, "SWATCH"), [],
     "D.siman.watches no siembra el namespace guest");
   // cuenta nueva B con nube vacia: SWATCH vacio y nada se sube
-  const ctx2 = context({ "pw-uid-hint": "u-b" }, d);
+  const ctx2 = await context({ "pw-uid-hint": "u-b" }, d);
   db(ctx2, {}, {}, "u-b");
   assert.deepEqual(get(ctx2, "SWATCH"), [],
     "B arranca vacia aunque el dataset traiga seeds");
@@ -849,7 +867,7 @@ test("dataset publico no siembra watches en guest ni en cuenta B", async () => {
   assert.deepEqual(ctx2.__remote.siman_watch || [], [],
     "la nube de B quedo limpia");
   // una watch ligada a B se conserva (no la pisa el dataset)
-  const ctx3 = context(
+  const ctx3 = await context(
     { "pw-uid-hint": "u-b",
       "pw:user:u-b:pw-siman-watch":
         JSON.stringify([{ q: "mio", talla: "M" }]) }, d);
@@ -857,7 +875,7 @@ test("dataset publico no siembra watches en guest ni en cuenta B", async () => {
   assert.deepEqual(get(ctx3, "SWATCH"), [{ q: "mio", talla: "M" }],
     "la watch local ligada a B sobrevive");
   // y una watch legacy local (sin namespace) migra a guest intacta
-  const ctx4 = context(
+  const ctx4 = await context(
     { "pw-siman-watch": JSON.stringify([{ q: "vieja", talla: "S" }]) },
     d);
   assert.deepEqual(get(ctx4, "SWATCH"), [{ q: "vieja", talla: "S" }],
@@ -865,7 +883,7 @@ test("dataset publico no siembra watches en guest ni en cuenta B", async () => {
 });
 
 test("compra de A obsoleto: pendiente, jamas confirmado en B", async () => {
-  const ctx = context();
+  const ctx = await context();
   const g = gate();
   db(ctx, {}, {}, "u-a", { create: () => g.p });
   const p = vm.runInContext(
@@ -883,18 +901,19 @@ test("compra de A obsoleto: pendiente, jamas confirmado en B", async () => {
     1, "la cola persistida de A conserva el op para reintento");
 });
 
-// ---- rowId invalido de Appwrite: jamas reintentar lo imposible ----
-// Regresion: un op con rowId >36 chars quedaba en el outbox para
-// siempre (400 en cada flush, attempts++ eterno, SYNC.err congelado)
+// ---- rowId invalido para Postgres: jamas reintentar lo imposible ----
+// Regresion: un op con rowId fuera de la regla quedaba en el outbox
+// para siempre (400 en cada flush, attempts++ eterno, SYNC.err
+// congelado)
 
-test("outbox con rowId >36: se descarta al leer, ningun request", async () => {
-  const bad = "u1-" + "x".repeat(40);        // 43 chars: imposible
-  const ctx = context({
+test("outbox con rowId >64: se descarta al leer, ningun request", async () => {
+  const bad = "x".repeat(70);               // 70 chars: imposible
+  const ctx = await context({
     "pw-uid-hint": "u1",
     "pw:user:u1:pw-outbox": JSON.stringify([{
       id: "op-bad", uid: "u1", tableId: "favs", rowId: bad,
-      kind: "create", key: "x".repeat(40),
-      data: { sku: "x".repeat(40) },
+      kind: "create", key: "x".repeat(70),
+      data: { sku: "x".repeat(70) },
       createdAt: "2026-11-10", attempts: 7 }]),
   });
   assert.equal(get(ctx, "OUTBOX.length"), 0,
@@ -910,10 +929,10 @@ test("outbox con rowId >36: se descarta al leer, ningun request", async () => {
 });
 
 test("400 en create: el op sale del outbox y no vuelve a intentarse", async () => {
-  const ctx = context({
+  const ctx = await context({
     "pw-uid-hint": "u1",
     "pw:user:u1:pw-outbox": JSON.stringify([{
-      id: "op-400", uid: "u1", tableId: "favs", rowId: "u1-222",
+      id: "op-400", uid: "u1", tableId: "favs", rowId: "222",
       kind: "create", key: "222", data: { sku: "222" },
       createdAt: "2026-11-10", attempts: 0 }]),
   });
@@ -933,33 +952,33 @@ test("400 en create: el op sale del outbox y no vuelve a intentarse", async () =
 });
 
 test("422 tambien es deterministico; error sin code sigue retenido", async () => {
-  const ctx = context({
+  const ctx = await context({
     "pw-uid-hint": "u1",
     "pw:user:u1:pw-outbox": JSON.stringify([
-      { id: "op-422", uid: "u1", tableId: "favs", rowId: "u1-111",
+      { id: "op-422", uid: "u1", tableId: "favs", rowId: "111",
         kind: "create", key: "111", data: { sku: "111" },
         createdAt: "2026-11-10", attempts: 0 },
-      { id: "op-500", uid: "u1", tableId: "favs", rowId: "u1-222",
+      { id: "op-500", uid: "u1", tableId: "favs", rowId: "222",
         kind: "create", key: "222", data: { sku: "222" },
         createdAt: "2026-11-10", attempts: 0 }]),
   });
   db(ctx, {}, { create: a => {
-    const e = new Error(a.rowId === "u1-111" ? "data invalida"
+    const e = new Error(a.rowId === "111" ? "data invalida"
                                              : "sin senal");
-    if (a.rowId === "u1-111") e.code = 422; else e.code = 500;
+    if (a.rowId === "111") e.code = 422; else e.code = 500;
     return e;
   } });
   await vm.runInContext("syncAll()", ctx);
   const ops = get(ctx, "OUTBOX");
   assert.equal(ops.length, 1, "solo quedo el op con error transitorio");
-  assert.equal(ops[0].rowId, "u1-222");
+  assert.equal(ops[0].rowId, "222");
   assert.ok(ops[0].attempts >= 1,
     "el transitorio sumo intentos (opFlush corre dos veces por sync)");
 });
 
 test("opEnqueue rechaza rowId invalido: null y nada entra a la cola", async () => {
-  const ctx = context({ "pw-uid-hint": "u1" });
-  const bad = "u1-" + "x".repeat(40);
+  const ctx = await context({ "pw-uid-hint": "u1" });
+  const bad = "x".repeat(70);
   const r = await vm.runInContext(
     `(async () => {
        const op = opEnqueue({ tableId: 'favs', rowId: '${bad}',
@@ -972,15 +991,15 @@ test("opEnqueue rechaza rowId invalido: null y nada entra a la cola", async () =
   assert.equal(r.done, false, "_opDone(null) es false, nunca throw");
 });
 
-test("rowIdOf: sku corto = uid-sku; sku largo = uid-h16 <=36", async () => {
-  const ctx = context({ "pw-uid-hint": "u1" });
-  assert.equal(await vm.runInContext("favId('111')", ctx), "u1-111",
-    "sku normal conserva el formato legible (round-trip intacto)");
-  const long = "s".repeat(40);
+test("rowIdOf: llave valida = la llave misma; invalida = h16", async () => {
+  const ctx = await context({ "pw-uid-hint": "u1" });
+  assert.equal(await vm.runInContext("favId('111')", ctx), "111",
+    "sku normal ES el rowId — legible, sin prefijo de uid");
+  const long = "s".repeat(80);
   const rid = await vm.runInContext(`favId('${long}')`, ctx);
-  const want = await vm.runInContext(`\`u1-\${h16('${long}')}\``, ctx);
-  assert.equal(rid, want, "sku largo cae al hash deterministico");
-  assert.ok(rid.length <= 36, "el fallback siempre cabe en la regla");
+  const want = await vm.runInContext(`h16('${long}')`, ctx);
+  assert.equal(rid, want, "llave fuera de la regla cae al hash");
+  assert.ok(rid.length <= 64, "el fallback siempre cabe en la regla");
   assert.equal(await vm.runInContext(`favId('${long}')`, ctx), rid,
     "mismo sku, mismo rowId — estable entre llamadas");
   // el create y el delete del mismo sku largo usan el mismo rowId
@@ -988,7 +1007,7 @@ test("rowIdOf: sku corto = uid-sku; sku largo = uid-h16 <=36", async () => {
   await vm.runInContext(
     `(async () => { FAV.add('${long}'); await favUp('${long}'); })()`,
     ctx);
-  assert.equal(ctx.__remote.favs[0].$id, rid,
+  assert.equal(ctx.__remote.favs[0].id, rid,
     "el create remoto uso el rowId hasheado");
   await vm.runInContext(
     `(async () => { FAV.delete('${long}'); await favDown('${long}'); })()`,

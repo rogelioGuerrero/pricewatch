@@ -21,7 +21,7 @@ daily.yml (cron diario 6am SV, un solo run secuencial)
 GitHub Pages                   → publicación como ARTEFACTO de Actions
                                    (upload-pages-artifact + deploy-pages;
                                    el bot ya no commitea nada al repo)
-Appwrite Cloud                 → sync de Mi lista + compras + targets entre
+Supabase                       → sync de Mi lista + compras + targets entre
                                    dispositivos (botón "cuenta" en la app)
 ```
 
@@ -30,22 +30,15 @@ viajan en git** — viven en `actions/cache` (`pwdata-*`). Si el cache se
 pierde, el run arranca en frío: el bootstrap del workflow rescata los
 logs del último commit y no se generan eventos falsos.
 
-Riesgo aceptado: `push_subs` en Appwrite permite `create("any")` —
-cualquiera con el endpoint puede registrar una suscripción basura; el
-impacto es solo recibir mis pushes, no leer datos.
+Riesgo aceptado: `push_subs` permite INSERT anónimo (RLS: anon solo
+puede insertar, nunca leer ni borrar) — cualquiera con el endpoint
+puede registrar una suscripción basura; el impacto es solo recibir
+mis pushes, no leer datos.
 
-AVISO - Permisos de tablas existentes: las tablas de usuario en
-Appwrite ahora se crean solo con `create("users")` a nivel tabla +
-`rowSecurity` (los permisos por fila los da el cliente al creador del
-documento). **Las tablas ya provisionadas conservan sus permisos de
-tabla viejos**: el código nuevo no los remedia por sí solo y
-`setup_appwrite.py` nunca actualiza los PERMISOS de una tabla que ya
-existe (aunque sí puede agregarle columnas faltantes). Corregirlas
-requiere una migración manual aprobada por separado: auditar
-propiedad/permisos a nivel fila, hacer backup, y actualizar los
-permisos de la tabla EN EL LUGAR (sin recrear ni borrar nada). Si
-existe una database legacy (documentsdb) el script aborta con aviso en
-vez de borrarla: nunca la elimina automáticamente.
+Las tablas de usuario viven en `supabase/migrations/` con RLS por
+dueño (`user_id = auth.uid()`): cada usuario solo ve y edita sus
+propias filas. Los scripts server-side usan la service key (bypassa
+RLS) para leer todas las filas y podar `push_subs` muertas.
 
 ## Uso local
 
