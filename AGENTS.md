@@ -48,6 +48,9 @@ python -m http.server -d docs 8080    # preview local del PWA (exige correr buil
   `SUPABASE_SERVICE_KEY` (secret en Actions, jamás en el repo)
 - El namespace local usa el UUID de Supabase: la data del namespace
   Appwrite viejo NO se migra; el primer login re-hidrata de la nube
+- Validado en producción (2026-12-13): login teléfono y PC, altas/bajas
+  y sync entre dispositivos; secret `APPWRITE_API_KEY` retirado. El
+  proyecto Appwrite sigue intacto solo como respaldo (no se usa)
 - Nunca guardar service keys ni tokens en el repo ni en memoria
 
 ## Memoria MCP
