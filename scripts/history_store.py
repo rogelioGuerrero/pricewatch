@@ -229,6 +229,17 @@ def _insert_missing(c, rows, res):
         res["restored_rows"] += n
 
 
+def _same_price(local, remote):
+    """Postgres con extra_float_digits=0 emite el ahorro con 15 cifras
+    significativas. Comparar su representacion sin redondear lo guardado."""
+    if local == remote:
+        return True
+    return (local is not None and remote is not None
+            and local[:4] == remote[:4] and local[5:] == remote[5:]
+            and local[4] is not None
+            and float(format(local[4], '.15g')) == remote[4])
+
+
 def _day_content_sync(c, day, local_rows, remote, url, res):
     """Un dia del pase completo: inserta las remotas faltantes y sube
     las locales ausentes/cambiadas (la observacion local manda).
@@ -237,7 +248,7 @@ def _day_content_sync(c, day, local_rows, remote, url, res):
     local = {r[0]: r for r in local_rows}
     missing = [r for k, r in remote.items() if k not in local]
     changed = [dict(zip(PRICE_COLS, r)) for k, r in local.items()
-               if remote.get(k) != r]
+               if not _same_price(r, remote.get(k))]
     if missing:
         _insert_missing(c, missing, res)
     posted = 0

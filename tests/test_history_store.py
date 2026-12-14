@@ -745,3 +745,20 @@ def test_meta_identica_no_se_republica(tmp_path, monkeypatch):
     assert {r[0] for r in _meta(db)} == {"A", "B"}
     assert {r["sku"] for r in _rows(fake.tables["product_meta"])} == {
         "A", "B"}
+
+
+def test_ahorro_serializado_no_se_reescribe(tmp_path, monkeypatch):
+    _no_snaps(monkeypatch, tmp_path)
+    fake = FakePostgrest()
+    _env(monkeypatch, fake)
+    day = '2026-12-09'
+    exact = R('A', day, 1663, sv=2.7588000000000004)
+    wire = R('A', day, 1663, sv=2.7588)
+    fake.tables['price_history'][('A', day)] = dict(zip(hs.PRICE_COLS, wire))
+    db = _db(tmp_path, [exact])
+    res = hs.reconcile(db, today=day)
+    assert res['error'] is None and not fake.posts
+    assert _prices(db) == [exact]
+    for changed in (R('A', day, 1663, sv=2.7589), R('A', day, 1663),
+                    R('A', day, 1663, sv=2.7588, st=0)):
+        assert not hs._same_price(exact, changed)

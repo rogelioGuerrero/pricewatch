@@ -131,7 +131,10 @@ def sync(prices, products, original_meta):
     check(original_meta.items() <= meta.items() <= products.items(), "metadata drift")
     missing = [v for k, v in prices.items() if k not in remote]
     check(all(r[1] < "2026-12-07" for r in missing), "recent rows missing")
-    diff = {k for k, row in remote.items() if prices.get(k) != row}
+    diff = {k for k, row in remote.items() if not hs._same_price(prices.get(k), row)}
+    print("Preflight: exact differences", sum(prices.get(k) != v
+                                               for k, v in remote.items()),
+          "after JSON serialization", len(diff), flush=True)
     check(not diff or diff == {(sku, "2026-12-13") for sku in STOCK}, "history drift")
     check(all(remote[k] == (*prices[k][:-1], 1) and prices[k][-1] == 0
               for k in diff), "not a stock-only change")
@@ -145,7 +148,10 @@ def sync(prices, products, original_meta):
             params={"date": "eq.2026-12-13", "in_stock": "eq.1",
                     "sku": "in.(" + ",".join(sorted(STOCK)) + ")"})
         check(code == 200 and len(result) == 15, "stock correction incomplete")
-    check(read_remote() == (prices, products), "remote verification failed")
+    actual, final_meta = read_remote()
+    check(final_meta == products and actual.keys() == prices.keys()
+          and all(hs._same_price(prices[k], v) for k, v in actual.items()),
+          "remote verification failed")
     print("Verified 176998 prices, 3721 products, 15 stock corrections", flush=True)
 
 
