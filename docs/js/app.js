@@ -17,7 +17,7 @@ const TABS = [
    byType("agotado").length + byType("reaparecio").length
    + byType("salio_del_catalogo").length + byType("regreso").length],
   ["nuevos","Nuevos", byType("nuevo").length],
-  ["siman","Siman", simanAlerts().length],
+  ["siman","Siman", simanAlerts().filter(p => p.broke).length],
   ["explorar","Catálogo", D.n_products],
 ];
 // el catalogo es una datagrid Perspective: herramienta de escritorio.
@@ -122,22 +122,29 @@ $("#dlg-nav").onclick = e => {
   dlgNav.close();
   if (it.dataset.sku) { openProd(it.dataset.sku); return; }
   if (it.dataset.t === "cambios") setCf(it.dataset.cf || "all");
+  // los items del resumen (.res) son alertas: una de Siman abre en
+  // minimos aunque el usuario hubiera elegido descuentos; el destino
+  // plano conserva el filtro elegido
+  if (it.dataset.t === "siman" && it.classList.contains("res"))
+    simanMode = "min";
   goTab(it.dataset.t);
   favFilter = it.dataset.ff || "all";
   render();
 };
-// resumen accionable: la misma navegacion sirve al strip global
-// (#alerts) y al panel de Inicio (#ini-alerts)
+// resumen accionable: un solo strip global (#alerts) — Inicio ya no
+// tiene copia propia
 const alertClick = e => {
   const a = e.target.closest(".alert"); if (!a) return;
   if (a.dataset.sku) { openProd(a.dataset.sku); return; }
   if (a.dataset.tab === "cambios") setCf(a.dataset.cf || "all");
+  // una alerta de Siman promete minimos: siempre abre en ese filtro
+  // aunque el usuario haya elegido "descuentos de tienda"
+  if (a.dataset.tab === "siman") simanMode = "min";
   goTab(a.dataset.tab);
   if (a.dataset.ff) favFilter = a.dataset.ff;
   render();
 };
 $("#alerts").onclick = alertClick;
-$("#ini-alerts").onclick = alertClick;
 $("#fav-filter").onclick = () => { favFilter = "all"; render(); };
 $("#cart-view").onclick = () => openCheckout();
 
@@ -329,6 +336,11 @@ document.getElementById("ck-ok").onclick = () => {
 };
 document.getElementById("ck-cancel").onclick =
 document.getElementById("ck-close").onclick = () => dlgCk.close();
+// cancelar no muta — pero CUALQUIER cierre (boton, Escape, backdrop)
+// repinta el shopbar con la cantidad del draft retenido; el commit
+// baja SHOP antes de cerrar asi que no repinta dos veces
+dlgCk.addEventListener("close",
+  () => { if (!dlgCk.open && SHOP) render(); });
 
 // strip de estado: reintento manual de sync y recuperacion de datos
 // corruptos — siempre visibles fuera del dialogo de cuenta
@@ -552,18 +564,39 @@ document.getElementById("dbuys").addEventListener("click", e => {
   }
   delCompra(i, COMPRAS[i].sku);
 });
+// echarts carga perezoso: el primer uso (ficha o acordeon) inyecta el
+// vendor desde el meta pw-charts. Single-flight: una sola etiqueta
+// <script> en vuelo; un error retira el nodo para poder reintentar
+let chartsPending;
+function loadCharts(){
+  if (typeof echarts !== "undefined") return Promise.resolve(true);
+  const src = document.querySelector('meta[name="pw-charts"]')
+    ?.getAttribute("content");
+  if (!src) return Promise.resolve(false);
+  if (!chartsPending) chartsPending = new Promise(resolve => {
+    const el = document.createElement("script");
+    el.src = src;
+    el.onload = () => resolve(typeof echarts !== "undefined");
+    el.onerror = () => { el.remove(); resolve(false); };
+    document.head.appendChild(el);
+  }).finally(() => { chartsPending = null; });
+  return chartsPending;
+}
 // barras horizontales reutilizables (Movimientos y Gangas): divergentes
 // por signo o de un color; ★ = tu lista, ● = nuevo desde tu ultima
 // visita; clic abre la ficha del producto
 function paintBar(id){
-  // sin echarts (CDN caido o bloqueado) los acordeones quedan vacios
-  // pero el resto de la app sigue funcionando
-  if (typeof echarts === "undefined") return;
   const b = BARS[id]; if (!b || !b.opt) return;
   const el = document.getElementById(id);
   // details cerrado conserva su tamaño (content-visibility) — offsetWidth
   // no llega a 0; hay que mirar .open. El pane oculto si lo deja en 0
   if (!document.getElementById(b.wrap).open || !el.offsetWidth) return;
+  // sin echarts (aun cargando o fallido): se pide y se reintenta al
+  // resolver — el acordeon queda vacio mientras, la app sigue
+  if (typeof echarts === "undefined") {
+    loadCharts().then(ok => { if (ok) paintBar(id); });
+    return;
+  }
   // etiqueta adaptativa: en telefono truncar mas corto para que la
   // barra conserve espacio util
   b.opt.yAxis.axisLabel.width =
@@ -867,8 +900,23 @@ function openProd(sku){
   }
   document.body.classList.toggle("detail", wide);
   document.body.classList.toggle("locked", !wide && dlg.open);
-  // sin echarts (CDN caido/bloqueado) la ficha sigue completa — tabla,
-  // clubes y compras — y el aviso explica el hueco de la grafica
+  paintProductCharts(s, dagg);
+  // vendor perezoso: con historia para graficar y sin echarts se pide
+  // bajo demanda; al llegar repinta SOLO si esta apertura sigue viva
+  // (mismo dlg abierto, mismo owner, mismo sku) — nunca pisa otra
+  // ficha ni reabre una cerrada ni pierde ediciones en curso
+  if (s.length >= 2 && typeof echarts === "undefined")
+    loadCharts().then(ok => {
+      if (ok && dlg.open && dlg._pwOwner === owner
+          && formOwnerLive(owner) && dlg.dataset.sku === sku)
+        paintProductCharts(s, dagg);
+    });
+}
+// la cola de la ficha (grafica + calendario) vive aparte: se pinta al
+// abrir y se repinta cuando el vendor perezoso termina de cargar —
+// sin echarts la ficha sigue completa (tabla, clubes y compras) y el
+// aviso explica el hueco de la grafica
+function paintProductCharts(s, dagg){
   const hayChart = typeof echarts !== "undefined";
   $("#dnograph").style.display = !hayChart && s.length >= 2 ? "" : "none";
   if (s.length >= 2 && hayChart){
@@ -882,14 +930,17 @@ function openProd(sku){
     if (orun) ofRuns.push([{xAxis:orun},{xAxis:s[s.length-1][0]}]);
     // banda verde tenue = rango habitual (p25-p75 de la serie visible):
     // debajo es ganga, dentro es normal, encima es caro. Mismo umbral
-    // que verdict(): "habitual" solo con >=5 lecturas en >=14 dias
+    // que verdict(): "habitual" solo con >=5 lecturas en >=14 dias —
+    // y JAMAS sobre un precio con ancla detectada (dagg.anch): con la
+    // mediana secuestrada por el inflado no hay "habitual" que dibujar
     const px = s.map(p=>p[1]).filter(v=>v!=null).sort((a,b)=>a-b);
     const qtl = p => { const i=(px.length-1)*p, lo=Math.floor(i),
         hi=Math.min(lo+1,px.length-1);
       return px[lo]+(px[hi]-px[lo])*(i-lo); };
     const span = s.length>=2
       ? (Date.parse(s[s.length-1][0])-Date.parse(s[0][0]))/864e5 : 0;
-    const band = px.length>=5 && span>=14 ? [[
+    const hist = !dagg.anch && histOK(s);
+    const band = hist && px.length>=5 && span>=14 ? [[
       {yAxis:+(qtl(.25)/100).toFixed(2),
        itemStyle:{color:"#34d39912"},
        label:{color:"#34d399",fontSize:9,position:"insideTop",
@@ -910,9 +961,10 @@ function openProd(sku){
           ...(px.length
             ? [{yAxis:+(Math.min(...px)/100).toFixed(2)}]
             : []),
-          // med es de historia completa: si cae fuera del rango visible
-          // la linea quedaria pegada al borde y confunde — no dibujarla
-          ...(dagg.med!=null && dagg.med>=px[0]*0.95
+          // med es de historia completa y solo si es confiable (sin
+          // ancla): si cae fuera del rango visible la linea quedaria
+          // pegada al borde y confunde — no dibujarla
+          ...(dagg.med!=null && hist && dagg.med>=px[0]*0.95
              && dagg.med<=px[px.length-1]*1.05
             ? [{yAxis:+(dagg.med/100).toFixed(2),
             lineStyle:{color:"#8b93ad",type:"dotted"},
@@ -989,12 +1041,13 @@ const reqTab = new URLSearchParams(location.search).get("tab")
 // deep link compartible: ?sku=498227 abre la ficha directo
 const qs = new URLSearchParams(location.search).get("sku");
 if (qs && D.products[qs]) openProd(qs);
-// detecta builds nuevos: al volver a la app y cada 30 min consulta
-// version.json (excluido del cache del SW); si difiere ofrece recargar
+// detecta builds nuevos: al volver a la app, cada 30 min y cuando un
+// SW nuevo toma el control, consulta version.json (excluido del cache
+// del SW); solo un built estrictamente mas nuevo ofrece recargar
 const checkVer = () => fetch("version.json?t=" + Date.now())
   .then(r => r.json())
   .then(v => {
-    if (v.built && D.built && v.built !== D.built)
+    if (v.built && D.built && Date.parse(v.built) > Date.parse(D.built))
       upd.style.display = "block";
   }).catch(() => {});
 upd.onclick = () => location.reload();
@@ -1015,10 +1068,12 @@ function refreshOpenProduct(){
 document.addEventListener("visibilitychange",
   () => { if (!document.hidden) { render(); refreshOpenProduct(); checkVer(); } });
 setInterval(checkVer, 30 * 60 * 1000);
-// re-render exacto en el corte del barrido 06:00 SV (PWData.nextSweep):
-// con fecha estricta la lectura vieja ya vencio a medianoche SV; este
-// timeout reevalua y absorbe el dato fresco tras el sweep — un solo
-// timeout que se reprograma, sin intervalo extra ni polling
+// re-render exacto en el corte del barrido programado (05:17 SV,
+// PWData.nextSweep — hora del cron, NO garantia de dato nuevo): con
+// fecha estricta la lectura vieja ya vencio a medianoche SV; este
+// timeout solo REEVALUA la frescura de lo local (no descarga ni
+// espera al sweep) — un solo timeout que se reprograma, sin
+// intervalo extra ni polling
 const refreshFreshness = () => {
   render();
   refreshOpenProduct();
@@ -1039,10 +1094,10 @@ setTimeout(refreshFreshness,
 if ("serviceWorker" in navigator)
   navigator.serviceWorker.register("sw.js", {scope: "./"}).catch(()=>{});
 // un SW nuevo tomando el control NUNCA recarga solo: un formulario a
-// medio llenar se perderia — solo deja visible el boton de update
+// medio llenar se perderia — solo re-verifica la version; el primer
+// controller no muestra nada (su build es el vigente)
 if ("serviceWorker" in navigator && navigator.serviceWorker.addEventListener)
-  navigator.serviceWorker.addEventListener("controllerchange",
-    () => { upd.style.display = "block"; });
+  navigator.serviceWorker.addEventListener("controllerchange", checkVer);
 const VAPID_PUBLIC = "BCe97olK0g7PDhtvuC4BknYtgjzkzSlXv8MJ_Ve-9tMwnagCAU-lQmI1JtSgrSNrQZQE2pBr0O4H-vruxep4H6c";
 const b64u8 = s => Uint8Array.from(
   atob(s.replace(/-/g,"+").replace(/_/g,"/")), c => c.charCodeAt(0));

@@ -6,6 +6,8 @@ corrompe el digest y el dashboard sin que nadie lo note.
 """
 
 import json
+import os
+import sqlite3
 from datetime import datetime, timedelta, timezone
 
 import common
@@ -317,6 +319,9 @@ def _main_env(tmp_path, monkeypatch, cur_products, prev_products=None):
     monkeypatch.setattr(sweep, "sweep", lambda: (dict(cur_products), set()))
     monkeypatch.setattr(sweep, "favs_remote", lambda: set())
     monkeypatch.setattr(sweep, "fetch_club_stock", lambda *a, **kw: 0)
+    # sin credenciales: si un test no stubea reconcile, el real salta
+    # de inmediato (skipped) sin tocar la red ni el entorno del dev
+    monkeypatch.setattr(common, "sb_env", lambda: ("", ""))
     monkeypatch.setattr(sweep.sys, "argv", ["sweep.py"])
     return {"snap": snap_dir / "2026-10-14.json", "log": log, "db": db}
 
@@ -434,9 +439,11 @@ def test_favs_remote_ok_sin_anotacion(capsys, monkeypatch):
 # ---------- history_store: reconcile en main() ----------
 
 def _rec_stub(calls):
-    """reconcile stub: graba la llamada, devuelve resumen en cero."""
+    """reconcile stub: graba la llamada como ("reconcile",
+    restore_only, conn_path); devuelve resumen en cero."""
     def rec(**kw):
-        calls.append("reconcile")
+        calls.append(("reconcile", kw.get("restore_only"),
+                      kw.get("conn_path")))
         return {"uploaded_days": 0, "uploaded_rows": 0,
                 "restored_days": 0, "restored_rows": 0,
                 "meta_up": 0, "meta_down": 0,
@@ -445,12 +452,13 @@ def _rec_stub(calls):
 
 
 def test_main_reconcile_antes_y_despues_de_historia(tmp_path, monkeypatch):
-    """main() llama reconcile ANTES de history_index (un cache frio
-    se repuebla) y DESPUES de record_history (sube el dia de hoy)."""
+    """main() reconcilia en dos pases: restore_only ANTES de
+    history_index (un cache frio se repuebla sin subir nada) y
+    completo DESPUES de record_history/stock (sube el dia de hoy)."""
     import history_store
-    _main_env(tmp_path, monkeypatch,
-              {"A": prod(800)},
-              prev_products={"A": prod(1000)})
+    env = _main_env(tmp_path, monkeypatch,
+                    {"A": prod(800)},
+                    prev_products={"A": prod(1000)})
     calls = []
     monkeypatch.setattr(history_store, "reconcile", _rec_stub(calls))
     real_hi = sweep.history_index
@@ -462,11 +470,14 @@ def test_main_reconcile_antes_y_despues_de_historia(tmp_path, monkeypatch):
                         lambda *a, **k: (calls.append("record_history"),
                                          real_rh(*a, **k)))
     sweep.main()
-    assert calls[0] == "reconcile"
-    assert calls.index("history_index") > calls.index("reconcile")
+    recs = [c for c in calls if isinstance(c, tuple)]
+    assert [r[1] for r in recs] == [True, False]  # flags antes/despues
+    assert all(r[2] == str(env["db"]) for r in recs)
+    assert calls[0][0] == "reconcile" and calls[0][1] is True
+    assert calls.index("history_index") > 0
     assert calls.index("record_history") < calls.index(
-        "reconcile", calls.index("record_history"))
-    assert calls.count("reconcile") == 2
+        recs[1], calls.index("record_history"))
+    assert len(recs) == 2
 
 
 def test_main_dry_no_sincroniza_historia(tmp_path, monkeypatch):
@@ -488,3 +499,28 @@ def test_main_dry_no_sincroniza_historia(tmp_path, monkeypatch):
     monkeypatch.setattr(history_store, "reconcile", _rec_stub(calls))
     sweep.main()
     assert calls == []
+
+
+def test_rotacion_snapshots_no_pierde_historia(tmp_path, monkeypatch):
+    """35 corridas diarias via main(): solo quedan 7 archivos de
+    snapshot y prices.db conserva las 35 fechas — la rotacion JAMAS
+    borra historia (no existe ningun DELETE de prices)."""
+    env = _main_env(tmp_path, monkeypatch, {"A": prod(1000)})
+    base = datetime(2026, 9, 19)
+    for i in range(35):
+        day = (base + timedelta(days=i)).strftime("%Y-%m-%d")
+        monkeypatch.setattr(sweep, "today_sv", lambda d=day: d)
+        sweep.main()
+    snaps = sorted(os.listdir(env["snap"].parent))
+    assert len(snaps) == 7                       # solo archivos se podan
+    assert snaps[0][:-5] == (base + timedelta(days=28)
+                             ).strftime("%Y-%m-%d")
+    assert snaps[-1][:-5] == (base + timedelta(days=34)
+                              ).strftime("%Y-%m-%d")
+    con = sqlite3.connect(str(env["db"]))
+    fechas = {r[0] for r in con.execute("SELECT DISTINCT date FROM prices")}
+    total = con.execute("SELECT COUNT(*) FROM prices").fetchone()[0]
+    con.close()
+    assert total == 35 and len(fechas) == 35     # ninguna fecha perdida
+    assert base.strftime("%Y-%m-%d") in fechas
+    assert (base + timedelta(days=34)).strftime("%Y-%m-%d") in fechas

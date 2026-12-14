@@ -375,7 +375,9 @@ test("release por hash: toda URL local js/css del template esta en CORE",
     "scripts", "template.html"), "utf8")
     .replaceAll("__ASSET_V__", V);
   const head = /<head>([\s\S]*?)<\/head>/.exec(TPL)[1];
-  const urls = [...head.matchAll(/(?:href|src)="([^"]+)"/g)]
+  // href|src|content: el vendor de echarts viaja en meta pw-charts
+  // (lazy-load) — sigue obligado en CORE para servirlo offline
+  const urls = [...head.matchAll(/(?:href|src|content)="([^"]+)"/g)]
     .map(m => m[1]).filter(u => /\.(?:js|css)(?:\?|$)/.test(u));
   const inline = /<script>([\s\S]*?)<\/script>/.exec(TPL)[1];
   const mods = [...inline.matchAll(/"(js\/[^"]+)"/g)].map(m => m[1]);

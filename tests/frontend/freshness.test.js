@@ -235,6 +235,18 @@ test("frescura: la vara es el ultimo sweep — 1 dia de atraso tolerado, 2 no", 
   assert.equal(run(fut, 'PWData.product("111").state'), "unknown");
 });
 
+test("nextSweep: el corte programado es 05:17 SV (11:17 UTC)", () => {
+  const ctx = startup();
+  // un segundo antes el proximo barrido es el de hoy
+  assert.equal(run(ctx,
+    "PWData.nextSweep(Date.parse('2026-11-12T11:16:59Z'))"),
+    "2026-11-12T11:17:00.000Z");
+  // justo a la hora del cron ya paso: el proximo es mañana
+  assert.equal(run(ctx,
+    "PWData.nextSweep(Date.parse('2026-11-12T11:17:00Z'))"),
+    "2026-11-13T11:17:00.000Z");
+});
+
 test("frescura: el timer del corte repinta lo que el atraso del sweep vencio", () => {
   // boot 23:59:59 SV del 11: la lectura del 11 aun es de su dia
   const ctx = makeCtx({ data: fx({ gen: YEST, obs: YEST,
@@ -255,7 +267,7 @@ test("frescura: el timer del corte repinta lo que el atraso del sweep vencio", (
   assert.match(al0, /resurtir/);
   assert.match(al0, /objetivo/);
   // el timeout del corte se programa con el delay exacto al proximo
-  // barrido: 1ms mas alla de 06:00 SV
+  // barrido programado: 1ms mas alla de 05:17 SV
   const want = run(ctx, "Date.parse(PWData.nextSweep()) - Date.now() + 1");
   const cutoff = timers.find(t => t.ms === want);
   assert.ok(cutoff, "timeout del corte de frescura registrado");

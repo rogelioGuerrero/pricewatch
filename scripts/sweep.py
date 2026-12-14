@@ -183,28 +183,6 @@ def prune_snapshots(keep=7):
         print("snapshot antiguo eliminado:", s)
 
 
-def cleanup_synthetic():
-    """Purga snapshots/filas demo cuando ya hay suficiente historia real."""
-    snaps = sorted(os.listdir(SNAP_DIR)) if os.path.isdir(SNAP_DIR) else []
-    real, synt = [], []
-    for s in snaps:
-        path = os.path.join(SNAP_DIR, s)
-        (synt if snapshot_is_synthetic(path) else real).append(s)
-    if len(real) < 5:
-        return
-    first_real = real[0][:-5]
-    for s in synt:
-        os.remove(os.path.join(SNAP_DIR, s))
-        print("snapshot sintetico eliminado:", s)
-    conn = sqlite3.connect(DB_PATH)
-    conn.execute("DELETE FROM prices WHERE date < ?", (first_real,))
-    n = conn.total_changes
-    conn.commit()
-    conn.close()
-    if n:
-        print("filas demo eliminadas de prices.db:", n)
-
-
 def history_index():
     """Indice de prices.db: skus conocidos, ultimo estado por sku,
     y ultima fecha con stock (para 'dias fuera')."""
@@ -560,12 +538,15 @@ def record_history(products, date, skip=None):
     conn.close()
 
 
-def _history_sync(today):
+def _history_sync(today, *, restore_only=False):
     """Copia durable de prices.db en Supabase: jamas tumba el run —
     reconcile no lanza y aun asi se envuelve en un try de cinturon;
-    el resumen va a anotaciones publicas del run."""
+    el resumen va a anotaciones publicas del run.
+    restore_only=True es el pase previo a history_index: solo baja
+    filas faltantes (repoblado de cache), sin subir nada ni meta."""
     try:
-        r = history_store.reconcile(today=today)
+        r = history_store.reconcile(conn_path=DB_PATH, today=today,
+                                    restore_only=restore_only)
     except Exception as e:
         r = {"error": f"{type(e).__name__}: {e}"}
     if r.get("error"):
@@ -721,8 +702,10 @@ def main():
         # repoblar desde la copia durable ANTES de indexar: un cache
         # evictado vuelve con la historia real y los eventos se
         # calculan contra la ultima fecha restaurada (cache frio +
-        # Supabase vacio = primera observacion, sin eventos falsos)
-        _history_sync(today)
+        # Supabase vacio = primera observacion, sin eventos falsos).
+        # Solo RESTAURA filas faltantes: en este punto aun no hay nada
+        # nuevo que subir
+        _history_sync(today, restore_only=True)
         # indice de historia ANTES de grabar hoy (last = ultimo estado previo)
         hist_idx = history_index()
     else:
@@ -776,7 +759,9 @@ def main():
                        "products": cur}, f)
         os.replace(snap_file + ".tmp", snap_file)
         print(f"Snapshot: {snap_file}")
-        cleanup_synthetic()
+        # JAMAS se borran filas de prices.db por rotacion o demo: la
+        # poda es solo de archivos; la exclusion del demo la aplica
+        # history_store con el piso fijo REAL_START
         prune_snapshots()
 
     # Nivel 2: stock por club de los candidatos (ofertas + lista +

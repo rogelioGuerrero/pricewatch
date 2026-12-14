@@ -8,11 +8,14 @@
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icon-192.png">
 <title>PriceWatch SV</title>
-<!-- defer: no bloquean el primer pintado; los modulos los usan despues
-     de que data.json llega, asi que ya estaran evaluados -->
+<!-- echarts NO bloquea el arranque: se inyecta bajo demanda
+     (loadCharts en app.js) la primera vez que una ficha o acordeon
+     lo necesita — quien nunca abre una grafica ahorra ~1MB parseado.
+     La URL versionada va en este meta y el SW la conserva en CORE
+     para que la carga perezosa tambien sirva offline -->
 <!-- vendor local: mismas versiones que el CDN (NOTICE en vendor/),
      la app no depende de jsdelivr para arrancar -->
-<script defer src="vendor/echarts.min.js?v=__ASSET_V__"></script>
+<meta name="pw-charts" content="vendor/echarts.min.js?v=__ASSET_V__">
 <!-- themes.css de Perspective se carga bajo demanda en loadExplorer()
      (movil nunca abre el explorador: ~60KB ahorrados) -->
 <link rel="stylesheet" href="styles.css?v=__ASSET_V__">
@@ -45,6 +48,7 @@
     <p>PriceSmart El Salvador · datos al <b id="gen"></b><span id="gen-time"></span></p>
     <span class="demo" id="demo-banner" style="display:none">DEMO — el historial es sintético hasta acumular corridas reales (mar/jue)</span>
   </header>
+  <button type="button" id="upd" style="display:none">Hay datos nuevos — actualizar</button>
   <div id="datastrip" role="status" aria-live="polite">
     <span id="ds-text"></span>
     <button type="button" class="chip" id="ds-retry" style="display:none">reintentar sync</button>
@@ -55,11 +59,10 @@
   <div id="alerts"></div>
   <div class="filters"><input id="q" type="search" autocomplete="off" name="pw-search" inputmode="search" data-lpignore="true" data-1p-ignore="true" data-bwignore="true" data-form-type="other" aria-label="buscar en el catálogo de PriceSmart" placeholder="Buscar en PriceSmart — nombre, marca o SKU…"></div>
   <div class="pane on" id="pane-inicio" role="tabpanel" aria-labelledby="tab-inicio">
-    <div id="ini-alerts"></div>
-    <h2 class="sec">Gangas verificadas</h2>
-    <div class="grid" id="g-ini-deals"></div>
     <h2 class="sec">Tu lista</h2>
     <div class="grid" id="g-ini-favs"></div>
+    <h2 class="sec">Gangas verificadas</h2>
+    <div class="grid" id="g-ini-deals"></div>
   </div>
   <div class="pane" id="pane-buscar" role="tabpanel"><div class="grid" id="g-buscar"></div><div id="more-buscar" class="morewrap"></div></div>
   <div class="pane" id="pane-cambios" role="tabpanel" aria-labelledby="tab-cambios">
@@ -125,6 +128,13 @@
     </div>
     <p class="meta" id="sw-note" hidden>Se guardan en tu cuenta.
       No escribas datos personales.</p>
+    <div role="group" aria-label="Oportunidades de Siman"
+      style="display:flex;gap:8px;margin:8px 0;flex-wrap:wrap">
+      <button type="button" class="chip on" id="siman-min"
+        aria-pressed="true">Nuevos mínimos</button>
+      <button type="button" class="chip" id="siman-decl"
+        aria-pressed="false">Descuentos de tienda</button>
+    </div>
     <div class="meta" id="siman-sort" style="margin:8px 0">
       ordenar:
       <button type="button" class="chip" data-ss="count">más alertas</button>
@@ -240,7 +250,6 @@
 <div id="toast" role="status" aria-live="polite"></div>
 <button class="fab" id="fab" aria-label="secciones"><svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor"><rect x="3" y="3" width="8" height="8" rx="2"/><rect x="13" y="3" width="8" height="8" rx="2"/><rect x="3" y="13" width="8" height="8" rx="2"/><rect x="13" y="13" width="8" height="8" rx="2"/></svg><span id="fab-label"></span></button>
 <dialog id="dlg-nav" class="sheet" aria-label="secciones"><div id="navres"></div><div id="navitems"></div></dialog>
-<button type="button" id="upd">Hay datos nuevos — actualizar</button>
 <div id="shopbar"><span id="shop-tot"></span>
   <span><button type="button" class="chip" id="cart-clear">vaciar</button>
   <button type="button" class="chip on" id="done-btn">terminé — pagué ✓</button></span></div>
@@ -272,11 +281,9 @@
 (async () => {
   const boot = document.getElementById("boot");
   boot.style.display = "";
-  // El vendor (echarts) entra con defer: ejecuta despues
-  // del parseo pero antes de DOMContentLoaded. Si los modulos se
-  // agregaran antes, un global defer que aun no existe quedaria
-  // undefined para siempre. Se espera el evento SIN frenar data.json
-  // (corre en paralelo desde ya).
+  // Los modulos se agregan solo con el DOM listo: el gate conserva
+  // el orden historico de los scripts defer. Se espera el evento
+  // SIN frenar data.json (corre en paralelo desde ya).
   const ready = document.readyState === "loading"
     ? new Promise(ok => document.addEventListener(
         "DOMContentLoaded", ok, { once: true }))

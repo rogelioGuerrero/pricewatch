@@ -35,10 +35,19 @@ test("inicio renderiza secciones resumen y acceso a mas secciones", () => {
   assert.deepEqual(panesOn(doc), ["inicio"]);
   assert.ok(doc.getElementById("g-ini-favs")
     .innerHTML.includes("Prod Uno"), "favorito visible en Inicio");
-  const ini = doc.getElementById("ini-alerts");
-  assert.ok(ini.innerHTML.includes("alert")
-    || ini.textContent.includes("Todo al día"),
+  // un solo resumen accionable: el duplicado #ini-alerts se retiro
+  assert.equal(doc.getElementById("ini-alerts"), null,
+    "sin resumen duplicado en Inicio — solo #alerts");
+  const al = doc.getElementById("alerts");
+  assert.ok(al.innerHTML.includes("alert")
+    || al.textContent.includes("Todo al día"),
     "resumen accionable o estado 'al dia' presente");
+  // tu lista va ANTES de las gangas en el pane
+  const pane = doc.getElementById("pane-inicio");
+  const idx = id => pane.children.findIndex(c => c.id === id);
+  assert.ok(idx("g-ini-favs") > -1
+    && idx("g-ini-favs") < idx("g-ini-deals"),
+    "Tu lista antes de Gangas verificadas");
   // el fab 'secciones' abre el sheet con todos los destinos
   doc.getElementById("fab").click();
   assert.equal(doc.getElementById("dlg-nav").open, true);
@@ -409,9 +418,9 @@ test("siman: chips de vigilancia confiesan coincidencias vigentes", () => {
   assert.ok(warn && /muy amplia/.test(warn.textContent),
     "151 vigentes marca la busqueda como muy amplia");
   assert.equal(warn.title, "Agrega talla o tipo para afinar la búsqueda");
-  // una sola linea de resumen: gangas de hoy sobre las busquedas
+  // una sola linea de resumen: conteo por tipo sobre las busquedas
   assert.match(doc.getElementById("siman-sum").textContent,
-    /Sin gangas hoy en tus 2 búsquedas/);
+    /0 nuevos mínimos · 0 descuentos de tienda — en tus 2 búsquedas/);
   // sin vigilancias: la linea invita a crear la primera
   const c2 = startup({ stored: { "pw-tab": "siman" } });
   assert.match(c2.__doc.getElementById("siman-sum").textContent,
@@ -659,6 +668,89 @@ test("cancelar compra y checkout: nada muta, draft valido queda", () => {
     "5");
   doc.getElementById("ck-cancel").click();
   assert.equal(run(ctx, "COMPRAS.length"), 0);
+  // cualquier cierre (Escape, backdrop — no solo los botones) repinta
+  // el shopbar con el draft retenido: el listener 'close' cubre todo
+  run(ctx, "SHOP = true; render();");
+  run(ctx, "openCheckout()");
+  const q9 = doc.querySelector('#ck-rows .ckrow[data-sku="111"] .ck-q');
+  q9.value = "9";
+  ckFire(doc, "ck-rows", { target: q9 });
+  run(ctx, "dlgCk.close()"); // = Escape/backdrop: cierra sin boton
+  assert.match(doc.getElementById("shop-tot").textContent,
+    /\(9 uds\) · \$76\.50 estimado/,
+    "cierre generico repinta el total con el draft retenido");
+});
+
+test("carrito: 'vs típico' multiplica por cantidad, solo precio conocido", () => {
+  // 5 lecturas en 14d => mediana confiable (histOK); 3 uds a $8.00
+  // contra mediana $10.00 => −$6.00 vs típico
+  const D = JSON.parse(JSON.stringify(DEMO_D));
+  D.series["111"] = [["2026-11-01",1000,1,0],["2026-11-05",1000,1,0],
+    ["2026-11-09",1000,1,0],["2026-11-12",1000,1,0],
+    ["2026-11-15",800,1,0]];
+  D.agg["111"] = { ...D.agg["111"], med: 1000 };
+  const ctx = startup({ data: D });
+  const doc = ctx.__doc;
+  run(ctx, 'cartToggle("111", true)');
+  run(ctx, 'CART_LINES["111"].quantity = 3; SHOP = true; render();');
+  const tot = () => doc.getElementById("shop-tot").innerHTML;
+  assert.match(tot(), /−\$6\.00 vs típico \(1 de 1 artículo\)/, tot());
+  assert.match(tot(), /\$24\.00 estimado/, tot());
+  // un sku sin precio conocido no suma ni entra a la comparacion,
+  // pero el total parcial lo confiesa
+  run(ctx, 'cartToggle("999", true); render();');
+  assert.match(tot(), /2 artículos \(4 uds\) · \$24\.00 estimado · 1 sin precio/, tot());
+  assert.match(tot(), /\(1 de 2 artículos\)/,
+    "sin lectura ni edicion no hay base de comparacion: " + tot());
+});
+
+test("siman: minimos separados de descuentos declarados", () => {
+  const TODAY = new Date(Date.now() - 6 * 3600e3)
+    .toISOString().slice(0, 10);
+  const siman = { generated: TODAY, watches: [], n_items: 2,
+    items: [
+      { pid: "s1", iid: "i1", t: "Tenis roto", b: "Nike", w: "tenis",
+        p: 30, lp: 60, broke: true, decl: true, avail: true,
+        last: TODAY },
+      { pid: "s2", iid: "i2", t: "Camisa decl", b: "M", w: "camisa",
+        p: 40, lp: 80, decl: true, avail: true, last: TODAY },
+    ], events: [] };
+  const ctx = startup({ data: { ...DEMO_D, siman },
+                        stored: { "pw-tab": "siman" } });
+  const doc = ctx.__doc;
+  assert.equal(run(ctx, "simanAlerts().length"), 2,
+    "el scoring del servidor no cambia: ambas alertan");
+  // solo el broke cuenta en badge y resumen — no "2 gangas"
+  assert.equal(doc.querySelector('.tab[data-t="siman"] .n').textContent,
+    "1");
+  const al = doc.getElementById("alerts").textContent;
+  assert.match(al, /1 nuevo mínimo en Siman/);
+  assert.ok(!/gangas? en Siman/.test(al), "ya no dice 'gangas': " + al);
+  // chips con conteos por filtro
+  const smM = doc.getElementById("siman-min"),
+        smD = doc.getElementById("siman-decl");
+  assert.equal(smM.textContent, "Nuevos mínimos (1)");
+  assert.equal(smD.textContent, "Descuentos de tienda (1)");
+  assert.ok(smM.classSet.has("on") && !smD.classSet.has("on"));
+  assert.equal(smM.getAttribute("aria-pressed"), "true");
+  // modo min: solo el broke, sin duplicar
+  const cards = () => doc.querySelectorAll("#g-siman .card");
+  const grid = () => doc.getElementById("g-siman").textContent;
+  assert.equal(cards().length, 1);
+  assert.ok(grid().includes("Tenis") && !grid().includes("Camisa"));
+  // toggle a descuentos: solo el declarado
+  smD.click();
+  assert.equal(cards().length, 1);
+  assert.ok(grid().includes("Camisa") && !grid().includes("Tenis"));
+  assert.ok(smD.classSet.has("on") && !smM.classSet.has("on"));
+  assert.equal(smM.getAttribute("aria-pressed"), "false");
+  // el alerta del resumen siempre abre en minimos
+  doc.getElementById("alerts").onclick(
+    { target: doc.querySelector('#alerts .alert[data-tab="siman"]'),
+      preventDefault() {}, stopPropagation() {} });
+  assert.equal(cards().length, 1);
+  assert.ok(grid().includes("Tenis") && !grid().includes("Camisa"),
+    "la alerta de minimos abre en minimos: " + grid());
 });
 
 test("checkout multirow: una linea invalida bloquea TODO el commit", () => {

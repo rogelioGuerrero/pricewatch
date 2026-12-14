@@ -13,6 +13,8 @@ const panesOn = doc =>
   doc.querySelectorAll(".pane.on").map(e => e.id.slice(5));
 const TABS_ALL = ["inicio", "favs", "cambios", "ofertas", "stock",
                   "nuevos", "siman", "explorar"];
+const run = (ctx, js) => vm.runInContext(js, ctx);
+const tick = () => new Promise(r => setImmediate(r));
 
 function startup(opts) {
   const ctx = makeCtx(opts);
@@ -179,6 +181,85 @@ test("teclado: ArrowRight/Home/End mueven foco Y activan", () => {
   assert.equal(doc.activeElement, tabs[0]);
   fire("ArrowLeft", 0);   // wrap-around al ultimo
   assert.equal(doc.activeElement, tabs[tabs.length - 1]);
+});
+
+test("controllerchange re-verifica version: solo un build mas nuevo avisa", async () => {
+  const listeners = {};
+  const ctx = makeCtx({ data: { ...DEMO_D,
+    built: "2026-11-01T00:00:00Z" } });
+  ctx.navigator.serviceWorker = {
+    register: () => Promise.resolve({}),
+    addEventListener: (t, f) => { (listeners[t] ||= []).push(f); },
+    ready: Promise.resolve({}),
+  };
+  let version = { built: "2026-11-01T00:00:00Z" };
+  ctx.fetch = u => {
+    ctx.__netCalls.push(String(u));
+    if (String(u).startsWith("version.json"))
+      return Promise.resolve({ ok: true,
+        json: () => Promise.resolve(version) });
+    return Promise.reject(new Error("sin red en tests"));
+  };
+  boot(ctx);
+  const upd = doc => doc.getElementById("upd");
+  assert.equal(listeners.controllerchange.length, 1,
+    "el SW nuevo dispara el chequeo, no una recarga");
+  assert.equal(upd(ctx.__doc).style.display, "none");
+  // misma version: el primer controller NO muestra el boton
+  listeners.controllerchange[0]();
+  await tick();
+  assert.equal(upd(ctx.__doc).style.display, "none",
+    "build vigente: sin boton");
+  // build mas nuevo: ahi si ofrece recargar (manual, nunca auto)
+  version = { built: "2026-12-01T00:00:00Z" };
+  listeners.controllerchange[0]();
+  await tick();
+  assert.equal(upd(ctx.__doc).style.display, "block");
+  // build VIEJO (rollback) tampoco avisa: estrictamente mas nuevo
+  version = { built: "2026-10-01T00:00:00Z" };
+  upd(ctx.__doc).style.display = "none";
+  listeners.controllerchange[0]();
+  await tick();
+  assert.equal(upd(ctx.__doc).style.display, "none");
+});
+
+test("echarts perezoso: nada al arrancar; la ficha lo pide y repinta", async () => {
+  const ctx = makeCtx();
+  const doc = ctx.__doc;
+  // el meta del head real no lo parsea el harness — se siembra igual
+  const meta = doc.createElement("meta");
+  meta.setAttribute("name", "pw-charts");
+  meta.setAttribute("content", "vendor/echarts.min.js?v=t1");
+  doc.head.appendChild(meta);
+  boot(ctx);
+  // al arrancar ni se pide ni se inyecta el vendor
+  assert.equal(doc.head.querySelectorAll("script").length, 0,
+    "sin script de echarts en el boot");
+  assert.equal(ctx.__netCalls.length, 0);
+  // abrir una ficha dispara la descarga perezosa
+  run(ctx, 'openProd("111")');
+  const scripts = doc.head.querySelectorAll("script");
+  assert.equal(scripts.length, 1, "un solo <script> inyectado");
+  assert.match(scripts[0].src, /echarts\.min\.js\?v=t1/);
+  // mientras carga, la ficha conserva el fallback completo
+  assert.equal(doc.getElementById("chart").style.display, "none");
+  assert.equal(doc.getElementById("dnograph").style.display, "");
+  // una reapertura antes de que cargue comparte el mismo pending y
+  // DEJA OBSOLETA la apertura anterior (owner vencido)
+  run(ctx, 'document.getElementById("dlg").close(); openProd("111")');
+  assert.equal(doc.head.querySelectorAll("script").length, 1,
+    "single-flight: la reapertura no duplica el <script>");
+  // llega el vendor: repinta SOLO la apertura viva
+  vm.runInContext(
+    "setOpt = 0; echarts = { init(){ return { setOption(){ setOpt++ },"
+    + " resize(){}, on(){}, off(){} }; } }", ctx);
+  scripts[0].onload();
+  await tick();
+  assert.equal(doc.getElementById("chart").style.display, "block");
+  assert.equal(doc.getElementById("dnograph").style.display, "none");
+  // la apertura vieja NO repinto: 2 setOption = chart + calendario de
+  // la ficha vigente (si la obsoleta tambien pintara serian 4)
+  assert.equal(run(ctx, "setOpt"), 2);
 });
 
 test("los módulos evalúan completos: funciones clave quedan definidas", () => {

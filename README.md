@@ -6,21 +6,23 @@ precio, ofertas y disponibilidad por club entre snapshots.
 ## Cómo funciona
 
 ```
-daily.yml (cron diario 6am SV, un solo run secuencial)
+daily.yml (cron diario 05:17 SV, un solo run secuencial)
   sweep.py                     → catálogo completo SV vía API interna
     ├─ br_discovery/getProductsByKeyword  (25 categorías raíz, 200/página)
-    ├─ ct/getProduct (batch)              (stock por club solo en eventos)
+    ├─ ct/getProduct (batch)              (stock por club de candidatos)
     ├─ data/snapshots/YYYY-MM-DD.json     (cache de Actions, no git)
     ├─ data/prices.db                     (historia SQLite, cache de Actions)
     └─ data/events.jsonl                  (bajo/subio/oferta/agotado/reaparecio/nuevo/salio;
                                             45 días, cache de Actions)
-  sweep.py --stock-check       → stock por club de candidatos (se_agota)
   sweep_siman.py               → radar Siman por búsquedas vigiladas
-  notify.py                    → digest email + push (solo si hay novedades)
-  build_site.py                → docs/ (index.html ~11 KB + data.json)
+                                   (+ reintento tras pausa)
+  data_health.py check         → integridad y frescura antes de promover
+  build_site.py                → docs/ (index.html + data.json)
 GitHub Pages                   → publicación como ARTEFACTO de Actions
                                    (upload-pages-artifact + deploy-pages;
                                    el bot ya no commitea nada al repo)
+  notify.py                    → digest email + push (post-deploy
+                                   verificado, solo si hay novedades)
 Supabase                       → sync de Mi lista + compras + targets entre
                                    dispositivos (botón "cuenta" en la app)
                                    + copia durable de la historia de
@@ -28,6 +30,16 @@ Supabase                       → sync de Mi lista + compras + targets entre
                                    si el cache de Actions se evicta,
                                    prices.db se repuebla desde allí)
 ```
+
+La historia remota se reconcilia en dos pasadas por corrida
+(`history_store.reconcile`): restauración (solo inserta filas
+faltantes en SQLite, sin escribir en Supabase) antes de indexar y
+reconcile completo al final. Se copian
+solo días ≥ `REAL_START = 2026-09-19` — el historial demo sembrado
+(`seed_demo.py`) jamás sube — y los días cerrados ya verificados se
+saltan vía checkpoint local (`history_sync_days`: digest de las filas
+locales por URL; supuesto de **un solo escritor**: la app nunca edita
+la historia remota, el día vigente siempre se re-verifica).
 
 Nota: `prices.db`, `siman.db`, los snapshots y los logs de eventos **no
 viajan en git** — viven en `actions/cache` (`pwdata-*`). Si el cache se

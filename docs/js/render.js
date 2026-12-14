@@ -155,8 +155,15 @@ function render(){
   // "rebaja" es un cf dedicado (sin chip propio): el alerta de
   // silenciosas no debe mezclarse con las bajadas con letrero
   if (nReb) alerts.push([`${nReb} rebaja${nReb>1?"s":""} silenciosa${nReb>1?"s":""}`,"cambios","rebaja"]);
-  const simAl = simanAlerts(), nSiman = simAl.length;
-  if (nSiman) alerts.push([`${nSiman} ganga${nSiman>1?"s":""} en Siman`,"siman"]);
+  const simAl = simanAlerts();
+  // 'nuevo minimo' solo lo merece el que rompio su piso (broke): un
+  // -N% declarado de tienda es letrero, no minimo historico — la
+  // cuenta separada evita que los letreros infle el resumen
+  const nMin = simAl.filter(p => p.broke).length;
+  const nDecl = simAl.length - nMin;
+  if (nMin) alerts.push([nMin === 1
+    ? "1 nuevo mínimo en Siman"
+    : `${nMin} nuevos mínimos en Siman`, "siman"]);
   for (const s in TARGETS) {
     const l = lastOf(s);
     // objetivo cruzado solo se alerta con lectura vigente: un precio
@@ -185,35 +192,47 @@ function render(){
   RESUMEN = alerts;
   // el texto del alerta puede traer titulos de producto (objetivo 🎯):
   // va escapado — un < o & rompia el marcado del resumen y del dlg-nav
-  $("#alerts").innerHTML = alerts.map(([t,tab,cf2,ff,sk]) =>
-    `<button type="button" class="alert${cf2==="new"?" new":""}" data-tab="${tab}" data-cf="${cf2||""}"
-       data-ff="${ff||""}"${sk?` data-sku="${sk}"`:""}>${esc(t)}</button>`).join("");
+  const act = document.querySelector(".pane.on");
+  $("#alerts").innerHTML = alerts.length
+    ? alerts.map(([t,tab,cf2,ff,sk]) =>
+      `<button type="button" class="alert${cf2==="new"?" new":""}" data-tab="${tab}" data-cf="${cf2||""}"
+         data-ff="${ff||""}"${sk?` data-sku="${sk}"`:""}>${esc(t)}</button>`).join("")
+    // sin alertas solo Inicio confiesa "todo al dia" — en los demas
+    // panes el strip queda vacio (su propio empty-state explica)
+    : (act && act.id === "pane-inicio"
+       ? "<p class='meta'>Todo al día — nada pide atención.</p>" : "");
   // pendientes = articulos unicos de tu lista que piden atencion
   RESUMEN_N = new Set([...favOf, ...resu, ...favOut, ...clubOut, ...favSA]).size;
   const bar = $("#shopbar");
   if (SHOP) {
-    let tot = 0, diff = 0, nd = 0, units = 0;
+    let tot = 0, diff = 0, nd = 0, units = 0, unpriced = 0;
     for (const s of CART) {
       const l = lastOf(s), a = D.agg[s], ln = CART_LINES[s];
       const q = ln && ln.quantity || 1;
       units += q;
-      // precio editado por linea gana sobre el estimado del catalogo
+      // precio "conocido": el editado por linea gana sobre el estimado
+      // del catalogo; sin lectura valida ni edicion no hay precio —
+      // jamas se finge un $0 para sumar ni comparar, pero se confiesa
       const unit = ln && ln.unitCents != null ? ln.unitCents
-                                              : (l ? l[1] : 0);
-      tot += unit * q;
+                 : (l && l[1] > 0 ? l[1] : null);
+      if (unit != null) tot += unit * q; else unpriced++;
       // "vs tipico" con mediana confiable solamente: sin historia
       // suficiente o con ancla detectada la mediana es ruido o esta
-      // secuestrada por el inflado — mejor no estimar que mentir
-      if (l && a && a.med != null && !a.anch && histOK(D.series[s])) {
-        diff += unit - a.med; nd++;
+      // secuestrada por el inflado — y va por UNIDAD comprada.
+      // Mejor no estimar que mentir
+      if (unit != null && a && a.med != null && !a.anch
+          && histOK(D.series[s])) {
+        diff += (unit - a.med) * q; nd++;
       }
     }
     bar.style.display = "flex";
     $("#shop-tot").innerHTML = `🛒 ${CART.size} artículo${CART.size>1?"s":""}`
       + (units > CART.size ? ` (${units} uds)` : "")
       + ` · $${(tot/100).toFixed(2)} estimado`
+      + (unpriced ? ` · ${unpriced} sin precio` : "")
       + (nd ? ` · <span style="color:${diff<0?"var(--down)":"var(--up)"}">`
-          + `${diff<0?"−":"+"}$${Math.abs(diff/100).toFixed(2)} vs típico</span>` : "");
+          + `${diff<0?"−":"+"}$${Math.abs(diff/100).toFixed(2)} vs típico`
+          + ` (${nd} de ${CART.size} artículo${CART.size>1?"s":""})</span>` : "");
   } else bar.style.display = "none";
   // entrada al carrito desde Mi lista — existe aunque el sku no sea
   // favorito (el carrito no se limita a la lista)
@@ -225,6 +244,14 @@ function render(){
   const nChFav = ev.filter(e=>["bajo","subio"].includes(e.type)&&FAV.has(e.sku)).length;
   const favN = document.querySelector('.tab[data-t="favs"] .n');
   if (favN) favN.textContent = FAV.size + (nChFav ? ` ⚡${nChFav}` : "");
+  // el badge de Siman cuenta solo minimos reales (broke) — los
+  // descuentos declarados viven en el segundo filtro, no alertan
+  const simN = document.querySelector('.tab[data-t="siman"] .n');
+  if (simN) simN.textContent = nMin;
+  // la hoja del FAB pinta su conteo de TABS: mismo numero para que
+  // el badge y la hoja nunca diverjan
+  const sT = TABS.find(t => t[0] === "siman");
+  if (sT) sT[2] = nMin;
   // franja de estado: solo estados excepcionales en lenguaje plano
   // (sin conexion, copia guardada, siman vencido, sync pendiente o
   // con error, datos corruptos) — oculta cuando todo va bien
@@ -273,22 +300,18 @@ function render(){
     // Inicio: resumen accionable + hasta 3 gangas recien verificadas
     // + hasta 3 de tu lista. Sin hero: lo que pide atencion primero
     "pane-inicio": () => {
-      $("#ini-alerts").innerHTML = alerts.length
-        ? alerts.map(([t,tab,cf2,ff,sk]) =>
-          `<button type="button" class="alert${cf2==="new"?" new":""}"
-             data-tab="${tab}" data-cf="${cf2||""}" data-ff="${ff||""}"
-             ${sk?` data-sku="${sk}"`:""}>${esc(t)}</button>`).join("")
-        : "<p class='meta'>Todo al día — nada pide atención.</p>";
+      // tu lista primero, gangas despues; el resumen accionable es el
+      // strip global #alerts (ya no hay copia propia en el pane)
+      $("#g-ini-favs").innerHTML = favList.slice(0,3)
+        .map(favCard).join("")
+        || "<p class='meta'>Marca productos con ☆ para seguirlos"
+         + " — aparecen aquí con su veredicto.</p>";
       // DEALS se armo al evaluar el modulo: si desde entonces vencio
       // el corte de frescura, dealOK lo vuelve a filtrar al pintar
       const deals3 = DEALS.filter(s => dealOK(s, "all"))
         .sort((a,b)=>dealScore(b)-dealScore(a)).slice(0,3);
       $("#g-ini-deals").innerHTML = deals3.map(favCard).join("")
         || "<p class='meta'>Sin gangas verificadas hoy.</p>";
-      $("#g-ini-favs").innerHTML = favList.slice(0,3)
-        .map(favCard).join("")
-        || "<p class='meta'>Marca productos con ☆ para seguirlos"
-         + " — aparecen aquí con su veredicto.</p>";
     },
     "pane-cambios": () => {
       // "nuevas" muestra TODO lo nuevo (no solo precios): el chip del
@@ -408,10 +431,26 @@ function render(){
     // se conserva que grupos tiene abiertos el usuario entre renders
     "pane-siman": () => {
       const sGroups = {};
-      // en el tab Siman el buscador global filtra estas cards (titulo,
+      // filtro de oportunidades: 'min' = rompieron su piso historico
+      // (broke), 'decl' = descuento declarado por la tienda — antes
+      // del buscador global, que aqui filtra estas cards (titulo,
       // marca o vigilancia) en vez de cubrir el pane con el catalogo
-      simAl.filter(p => !q || matchQ(q, p.t, p.b, p.w)).forEach(p =>
-        (sGroups[(p.w||"otros") + (p.ta ? " · "+p.ta : "")] ??= []).push(p));
+      simAl
+        .filter(p => !!p.broke === (simanMode === "min"))
+        .filter(p => !q || matchQ(q, p.t, p.b, p.w))
+        .forEach(p =>
+          (sGroups[(p.w||"otros") + (p.ta ? " · "+p.ta : "")] ??= [])
+            .push(p));
+      // chips con el conteo exacto de cada filtro (no filtrado por q:
+      // el numero es el universo, la lista es lo filtrado)
+      const smM = document.getElementById("siman-min"),
+            smD = document.getElementById("siman-decl");
+      smM.textContent = `Nuevos mínimos (${nMin})`;
+      smD.textContent = `Descuentos de tienda (${nDecl})`;
+      smM.classList.toggle("on", simanMode === "min");
+      smD.classList.toggle("on", simanMode === "decl");
+      smM.setAttribute("aria-pressed", String(simanMode === "min"));
+      smD.setAttribute("aria-pressed", String(simanMode === "decl"));
       document.querySelectorAll("#g-siman details.acc").forEach(d =>
         ACC_OPEN[d.dataset.k] = d.open);
       const gMin = k => Math.min(...sGroups[k].map(p => p.p ?? Infinity));
@@ -438,17 +477,24 @@ function render(){
           <div class="grid">${items.map(sCard).join("")}</div>
         </details>`;
       }).join("")
-        || (q ? `<p class='meta'>Sin coincidencias en Siman</p>` : "");
+        || (q ? `<p class='meta'>Sin coincidencias en Siman</p>`
+            // el vacio explica y apunta al otro filtro si hay algo ahi
+            : simanMode === "min"
+              ? `<p class='meta'>Sin nuevos mínimos.${nDecl
+                  ? " Revisa los descuentos de tienda." : ""}</p>`
+              : `<p class='meta'>Sin descuentos de tienda.${nMin
+                  ? " Revisa los nuevos mínimos." : ""}</p>`);
       document.querySelectorAll("#siman-sort .chip").forEach(c =>
         c.classList.toggle("on", c.dataset.ss === SSORT));
-      // una sola linea de resumen: gangas de hoy sobre las busquedas
-      // vigiladas (sin estado = invitacion a crear la primera)
+      // una sola linea de resumen: conteo exacto por tipo (minimos de
+      // piso vs letreros declarados) sobre las busquedas vigiladas —
+      // sin vigilancias la linea invita a crear la primera
       const nW = SWATCH.length;
       $("#siman-sum").textContent = nW === 0
         ? "Aún no vigilas nada: agrega una marca o artículo."
-        : (nSiman ? `${nSiman} ganga${nSiman>1?"s":""} en `
-                  : "Sin gangas hoy en ")
-          + (nW > 1 ? `tus ${nW} búsquedas` : "tu búsqueda");
+        : `${nMin} nuevo${nMin===1?"":"s"} mínimo${nMin===1?"":"s"}`
+          + ` · ${nDecl} descuento${nDecl===1?"":"s"} de tienda`
+          + ` — en ${nW > 1 ? `tus ${nW} búsquedas` : "tu búsqueda"}`;
       // procedencia honesta: de cuando es la ultima lectura Siman y si
       // ya hay items cuya observacion caduco (excluidos de las alertas)
       const sfEl = document.getElementById("siman-fresh");
@@ -496,7 +542,6 @@ function render(){
       } else { $("#g-buscar").innerHTML = ""; moreBtn("buscar", 0, 0); }
     },
   };
-  const act = document.querySelector(".pane.on");
   if (act && PANES[act.id]) PANES[act.id]();
   sparks();
 }

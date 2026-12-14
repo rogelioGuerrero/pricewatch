@@ -180,6 +180,10 @@ const simanAlerts = () => SIMAN.items.filter(p => {
 });
 // orden de los grupos del acordeon (persiste) y cuales estan abiertos
 let SSORT = PWStore.get("pw-siman-sort") || "count";
+// separador de oportunidades (estado de sesion, por defecto minimos):
+// 'min' = rompieron su piso historico (broke), 'decl' = descuento
+// declarado por la tienda — un letrero -N% no es un minimo real
+let simanMode = "min";
 const ACC_OPEN = {};
 // sugerencias del buscador: terminos reales de los titulos vigilados
 const SSTOP = new Set(("para del la el con sin en un una por color hombre "
@@ -333,3 +337,7 @@ $("#siman-sort").onclick = e => {
   PWStore.set("pw-siman-sort", SSORT);
   render();
 };
+// chips minimos/descuentos: cambian el filtro y repintan conservando
+// la busqueda #q (render la lee; nunca se borra)
+$("#siman-min").onclick = () => { simanMode = "min"; render(); };
+$("#siman-decl").onclick = () => { simanMode = "decl"; render(); };

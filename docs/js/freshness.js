@@ -82,7 +82,7 @@ const PWData = (() => {
   };
   const nextSweep = (now = Date.now()) => {
     const d = new Date(now);
-    let next = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate(), 12);
+    let next = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate(), 11, 17);
     if (next <= now) next += DAY;
     return new Date(next).toISOString();
   };

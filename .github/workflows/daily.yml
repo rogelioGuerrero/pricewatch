@@ -2,10 +2,11 @@ name: PriceWatch Daily
 
 on:
   schedule:
-    # Diario 6am GMT-6 = 12:00 UTC: los 3 sweeps corren secuenciales en
-    # un solo run — un solo cache save (sin carreras entre workflows),
-    # el digest ve siempre el estado completo y hay un solo deploy/dia.
-    - cron: '0 12 * * *'
+    # Diario 05:17 GMT-6 = 11:17 UTC: los 2 sweeps (catalogo + Siman)
+    # corren secuenciales en un solo run — un solo cache save (sin
+    # carreras entre workflows), el digest ve siempre el estado
+    # completo y hay un solo deploy/dia.
+    - cron: '17 11 * * *'
   workflow_dispatch:
     inputs:
       mode:

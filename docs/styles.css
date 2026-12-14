@@ -85,6 +85,11 @@
   .spark { height:30px; margin-top:4px; min-width:120px }
   perspective-viewer { display:block; width:100%; height:70vh }
   .pane { display:none } .pane.on { display:block }
+  /* bootstrap: mientras exista #boot (cargando o error de arranque)
+     los panes vacios y el buscador no se asoman — visibility, no
+     display: el layout no salta al remover el aviso y el header,
+     tabs y strip de estado quedan visibles siempre */
+  #boot ~ .pane, #boot ~ .filters { visibility:hidden }
   dialog { background:var(--card); color:var(--txt); border:1px solid var(--line);
            border-radius:12px; padding:20px; width:min(720px,94vw);
            max-height:92vh; overflow-y:auto }
@@ -227,8 +232,9 @@
          text-decoration:none }
   .sic:hover { color:var(--txt) }
   .sic.neg:hover { color:var(--up) }
-  #upd { position:fixed; top:10px; left:50%; transform:translateX(-50%);
-         z-index:70; display:none; background:var(--card);
+  /* el aviso de "datos nuevos" va en flujo bajo el header (nunca fijo
+     sobre el titulo); oculto hasta que checkVer vea un build mas nuevo */
+  #upd { display:none; margin:8px auto; background:var(--card);
          border:1px solid var(--info); border-radius:99px;
          padding:8px 16px; font-size:13px; cursor:pointer;
          color:var(--txt); font-family:inherit;
