@@ -12,7 +12,7 @@ on:
       mode:
         description: "full: recolectar; publish: publicar datos recuperados sin avisos"
         type: choice
-        options: [full, publish]
+        options: [full, publish, recover-20261214]
         default: publish
       send_notifications:
         description: "Enviar avisos reales (solo modo full)"
@@ -100,6 +100,15 @@ jobs:
                 -- "$f" 2>/dev/null || true
             fi
           done
+
+      - name: Recuperar solo la historia aprobada el 14 de diciembre
+        if: inputs.mode == 'recover-20261214'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CACHE_SOURCE: ${{ steps.restore.outputs.cache-matched-key }}
+        run: |
+          git fetch --no-tags --depth=250 origin main
+          python scripts/recover_20261214.py
 
       - name: PriceSmart sweep + diff + historia
         id: sweep
