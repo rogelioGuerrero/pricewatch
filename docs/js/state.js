@@ -511,3 +511,65 @@ const rotTag = sku => {
     ? `<span class="tag salio_del_catalogo" title="${rev} reversas de precio — promo titilando">↺ sube y baja</span>`
     : "";
 };
+// cadencia de reposición: con >=3 fechas de compra distintas hay >=2
+// intervalos reales — la mediana de los huecos es el ritmo. Menos es
+// ruido; un ritmo <5d tampoco sirve para planear
+const repone = sku => {
+  const dias = [...new Set(COMPRAS.filter(c => c.sku === sku)
+    .map(c => c.date).filter(Boolean))].sort();
+  if (dias.length < 3) return null;
+  const gaps = [];
+  for (let i = 1; i < dias.length; i++)
+    gaps.push((Date.parse(dias[i]) - Date.parse(dias[i-1])) / 864e5);
+  gaps.sort((a, b) => a - b);
+  const n = gaps.length, mid = n >> 1;
+  const m = n % 2 ? gaps[mid] : (gaps[mid-1] + gaps[mid]) / 2;
+  if (m < 5) return null;
+  const d = (Date.parse(todaySV()) - Date.parse(dias[dias.length-1])) / 864e5;
+  return { every: Math.round(m), since: Math.round(d), due: d >= m * 0.85 };
+};
+// oferta próxima previsible: cadencia confirmada (>=3 episodios, la
+// misma confianza que rotTag) y la fecha estimada cae dentro de +-7d.
+// Más allá la ventana el patrón ya no dice nada — esperar sería apostar
+const ofertaPronto = sku => {
+  const a = D.agg[sku] || {};
+  if (!a.of_every || (a.n_of||0) < 3 || a.of_last == null) return false;
+  const falta = a.of_every - a.of_last;
+  return falta >= -7 && falta <= 7;
+};
+// asistente personal: clasifica lo que sigues (★, objetivo o compras)
+// en comprar/esperar. Se calcula en cada render — favoritos, compras
+// y objetivos cambian en sesión y la frescura depende del reloj
+const asstBoard = () => {
+  const tracked = new Set([...FAV, ...Object.keys(TARGETS),
+    ...COMPRAS.map(c => c.sku)]);
+  const buy = [], wait = [], due = [];
+  let saveSum = 0, saveN = 0;
+  for (const sku of tracked) {
+    // lo no comprable queda fuera de todo: las alertas ya cubren el
+    // sin stock y el dato vencido — el asistente no repite ese aviso
+    if (!PWData.buyable(sku)) continue;
+    const v = verdict(sku), l = lastOf(sku), cad = repone(sku);
+    const tgt = TARGETS[sku] != null && l && l[1] <= TARGETS[sku];
+    if (cad?.due) due.push(sku);
+    const cls = v.rank <= 3 || tgt ? "buy"
+      : cad?.due && v.rank <= 5 ? (ofertaPronto(sku) ? "wait" : "buy")
+      : v.rank === 6 || v.rank === 7 ? "wait" : null;
+    if (cls === "buy") {
+      const a = D.agg[sku] || {};
+      // ahorro de referencia por unidad: la mediana solo habla con
+      // historia suficiente y sin ancla (el inflado la secuestra);
+      // sin ella, lo que pagaste es la referencia honesta — y sin
+      // ninguna de las dos no se inventa un ahorro
+      const ref = a.med != null && !a.anch && histOK(D.series[sku])
+        ? a.med
+        : PAID[sku] ? PAID[sku].paid * 100 : null;
+      const sv = ref != null ? Math.max(0, ref - l[1]) : 0;
+      if (ref != null) { saveSum += sv; saveN++; }
+      buy.push({ sku, save: sv, v, cad, tgt });
+    } else if (cls === "wait") wait.push({ sku, v, cad, tgt });
+  }
+  buy.sort((x, y) => y.save - x.save || dealScore(y.sku) - dealScore(x.sku));
+  wait.sort((x, y) => x.v.rank - y.v.rank);
+  return { buy, wait, due, saveSum, saveN, nTracked: tracked.size };
+};

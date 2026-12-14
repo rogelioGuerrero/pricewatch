@@ -17,8 +17,12 @@
   .kpis { display:grid; grid-template-columns:repeat(auto-fit,minmax(140px,1fr));
           gap:10px; margin:14px 0 }
   .kpi { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:12px }
-  .kpi[data-tab] { cursor:pointer; transition:border-color .15s }
-  .kpi[data-tab]:hover { border-color:var(--info) }
+  .kpi[data-tab], .kpi[data-sec] { cursor:pointer; transition:border-color .15s }
+  .kpi[data-tab]:hover, .kpi[data-sec]:hover { border-color:var(--info) }
+  /* los kpi que llevan a su seccion son <button>: sin el reset heredan
+     color de boton de plataforma y texto centrado — deben verse
+     identicos al div que solo informa */
+  button.kpi { font:inherit; color:inherit; text-align:left; cursor:pointer }
   .kpi b { font-size:22px; display:block }
   .kpi span { color:var(--mut); font-size:11px }
   .chip { cursor:pointer; font-size:12px; padding:4px 12px; border-radius:99px;

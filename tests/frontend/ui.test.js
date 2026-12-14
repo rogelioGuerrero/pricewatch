@@ -30,11 +30,17 @@ const bigD = n => {
 };
 
 test("inicio renderiza secciones resumen y acceso a mas secciones", () => {
-  const ctx = startup({ stored: { "pw-favs": '["111"]' } });
+  // reloj congelado al dia del dataset: el favorito queda vigente y
+  // el asistente lo clasifica — con el reloj real el fixture vencio
+  const ctx = makeCtx({ stored: { "pw-favs": '["111"]' } });
+  vm.runInContext("Date.now = () => "
+    + Date.parse("2026-09-29T18:00:00Z"), ctx);
+  boot(ctx);
   const doc = ctx.__doc;
   assert.deepEqual(panesOn(doc), ["inicio"]);
-  assert.ok(doc.getElementById("g-ini-favs")
-    .innerHTML.includes("Prod Uno"), "favorito visible en Inicio");
+  assert.ok(doc.getElementById("g-ini-buy")
+    .innerHTML.includes("Prod Uno"),
+    "favorito vigente en buen precio visible en 'comprar'");
   // un solo resumen accionable: el duplicado #ini-alerts se retiro
   assert.equal(doc.getElementById("ini-alerts"), null,
     "sin resumen duplicado en Inicio — solo #alerts");
@@ -42,12 +48,13 @@ test("inicio renderiza secciones resumen y acceso a mas secciones", () => {
   assert.ok(al.innerHTML.includes("alert")
     || al.textContent.includes("Todo al día"),
     "resumen accionable o estado 'al dia' presente");
-  // tu lista va ANTES de las gangas en el pane
+  // lo personal va ANTES de las gangas en el pane
   const pane = doc.getElementById("pane-inicio");
-  const idx = id => pane.children.findIndex(c => c.id === id);
-  assert.ok(idx("g-ini-favs") > -1
-    && idx("g-ini-favs") < idx("g-ini-deals"),
-    "Tu lista antes de Gangas verificadas");
+  const iSec = pane.children.findIndex(c => c.id === "sec-comprar");
+  const iGang = pane.children.findIndex(c =>
+    c.tag === "h2" && c.textContent.includes("Gangas"));
+  assert.ok(iSec > -1 && iGang > -1 && iSec < iGang,
+    "'Conviene comprar' antes de Gangas verificadas");
   // el fab 'secciones' abre el sheet con todos los destinos
   doc.getElementById("fab").click();
   assert.equal(doc.getElementById("dlg-nav").open, true);
@@ -250,9 +257,14 @@ test("ficha: acciones accesibles y estrella con aria-pressed", () => {
 });
 
 test("tap en la card abre la ficha; estrella y carrito no", () => {
-  const ctx = startup({ stored: { "pw-favs": '["111"]' } });
+  // reloj congelado al dia del dataset: el favorito vigente cae en la
+  // seccion 'comprar' del asistente (rank 0 por oferta real en minimo)
+  const ctx = makeCtx({ stored: { "pw-favs": '["111"]' } });
+  vm.runInContext("Date.now = () => "
+    + Date.parse("2026-09-29T18:00:00Z"), ctx);
+  boot(ctx);
   const doc = ctx.__doc;
-  const card = doc.querySelector("#g-ini-favs .card");
+  const card = doc.querySelector("#g-ini-buy .card");
   assert.ok(card, "card del favorito en Inicio");
   assert.equal(card.dataset.sku, "111",
     "la card lleva data-sku para la delegacion");
@@ -268,7 +280,7 @@ test("tap en la card abre la ficha; estrella y carrito no", () => {
     "la estrella no abre la ficha");
   // modo compra: el checkbox del carrito tampoco abre la ficha
   run(ctx, "SHOP = true; render();");
-  const card2 = doc.querySelector("#g-ini-favs .card");
+  const card2 = doc.querySelector("#g-ini-buy .card");
   const chk = card2.querySelector(".cartcheck");
   assert.ok(chk, "cartcheck visible en modo compra");
   doc._fire("click", { target: chk });

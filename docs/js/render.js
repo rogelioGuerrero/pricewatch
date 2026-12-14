@@ -58,6 +58,15 @@ document.addEventListener("click", e => {
                        + " .cartcheck, .plink")) return;
   openProd(c.dataset.sku);
 });
+// los conteos accionables del asistente llevan a su seccion dentro del
+// propio pane — scroll suave, sin cambiar de tab. El guard doble es
+// defensivo: el harness de tests no implementa scrollIntoView
+document.addEventListener("click", e => {
+  const k = e.target.closest("[data-sec]");
+  if (!k) return;
+  document.getElementById(k.dataset.sec)
+    ?.scrollIntoView?.({ behavior: "smooth", block: "start" });
+});
 function card(e, clubs){
   const p = D.products[e.sku]||{};
   let price;
@@ -297,15 +306,63 @@ function render(){
       if (typeof PAGE[k] === "number") PAGE[k] = PAGE_STEP;
   }
   const PANES = {
-    // Inicio: resumen accionable + hasta 3 gangas recien verificadas
-    // + hasta 3 de tu lista. Sin hero: lo que pide atencion primero
+    // Inicio: asistente personal de compras — lo que sigues clasificado
+    // en comprar/esperar con su razon, y despues las gangas verificadas
+    // de todo el catalogo. El resumen accionable es el strip global
+    // #alerts (ya no hay copia propia en el pane)
     "pane-inicio": () => {
-      // tu lista primero, gangas despues; el resumen accionable es el
-      // strip global #alerts (ya no hay copia propia en el pane)
-      $("#g-ini-favs").innerHTML = favList.slice(0,3)
-        .map(favCard).join("")
-        || "<p class='meta'>Marca productos con ☆ para seguirlos"
-         + " — aparecen aquí con su veredicto.</p>";
+      const B = asstBoard();
+      // resumen personal: cuatro cifras que responden qué hacer hoy. Las
+      // dos primeras son botones que llevan a su sección; las otras dos
+      // solo informan — por resurtir reparte sus items entre comprar y
+      // esperar según el precio
+      $("#ini-board").innerHTML = B.nTracked === 0 ? ""
+        : `<div class="kpis">`
+        + `<button type="button" class="kpi" data-sec="sec-comprar"><b>${B.buy.length}</b><span>para comprar</span></button>`
+        + `<button type="button" class="kpi" data-sec="sec-esperar"><b>${B.wait.length}</b><span>para esperar</span></button>`
+        + `<div class="kpi"><b>${B.due.length}</b><span>por resurtir</span></div>`
+        + (B.saveN > 0
+           ? `<div class="kpi"><b>$${(B.saveSum/100).toFixed(2)}</b><span>ahorro potencial</span></div>`
+           : "")
+        + `</div>`;
+      // la razon de cada card la construye el asistente, no favCard:
+      // el objetivo cruzado y la cadencia vencida son el PORQUE de la
+      // sugerencia — sin esa linea la lista seria un veredicto mas
+      const xBuy = x => {
+        const p = [];
+        if (x.tgt) p.push(`🎯 cruzó tu objetivo de ${fmt(TARGETS[x.sku])}`);
+        if (x.cad?.due)
+          p.push(`↺ lo compras cada ~${x.cad.every}d — hace ${x.cad.since}d`);
+        return p.length ? p.join(" · ") : undefined;
+      };
+      // overflow discreto: la nota ocupa el ancho completo del grid y
+      // manda a Mi lista, donde esta todo — sin paginado propio aqui
+      const masNota = extra => extra > 0
+        ? `<p class='meta' style='grid-column:1/-1;margin-top:8px'>+${extra} más — revisa <button type="button" class="chip" onclick="goTab('favs')">Mi lista</button></p>`
+        : "";
+      const secW = $("#sec-esperar"), gW = $("#g-ini-wait");
+      $("#sec-comprar").style.display = "";
+      $("#g-ini-buy").style.display = "";
+      $("#g-ini-buy").innerHTML = B.nTracked === 0
+        ? "<p class='meta'>Marca productos con ☆, registra compras o pon objetivos de precio — aquí verás qué conviene comprar cada día.</p>"
+        : B.buy.length
+          ? B.buy.slice(0,6).map(x => favCard(x.sku, xBuy(x))).join("")
+            + masNota(B.buy.length - 6)
+          : "<p class='meta'>Nada de lo que sigues está especialmente barato hoy.</p>";
+      // esperar se oculta entera cuando no tiene nada: una seccion
+      // vacia que solo confesara "nada que esperar" es ruido — la
+      // de comprar queda porque su vacio SI enseña (onboarding)
+      if (B.wait.length === 0) {
+        secW.style.display = "none";
+        gW.style.display = "none";
+      } else {
+        secW.style.display = "";
+        gW.style.display = "";
+        gW.innerHTML = B.wait.slice(0,4)
+          .map(x => favCard(x.sku, x.cad?.due
+            ? `↺ te toca reponerlo (cada ~${x.cad.every}d)` : undefined))
+          .join("") + masNota(B.wait.length - 4);
+      }
       // DEALS se armo al evaluar el modulo: si desde entonces vencio
       // el corte de frescura, dealOK lo vuelve a filtrar al pintar
       const deals3 = DEALS.filter(s => dealOK(s, "all"))
@@ -548,8 +605,14 @@ function render(){
 // card compacta: titulo, precio, un veredicto, estado de tu club con
 // fecha, fecha de la observacion, carrito (modo compra), estrella y
 // boton de detalle. Sparks, comparativas, todos los clubes, objetivos
-// y compras viven en la ficha — la card no repite la ficha
-function favCard(sku){
+// y compras viven en la ficha — la card no repite la ficha.
+// xtra: linea de razon ya construida por el llamador — la card no
+// sabe por que esta en una seccion; quien la pone ahi explica el porque
+function favCard(sku, xtra){
+  // los .map(favCard) de las listas le pasan el indice como segundo
+  // argumento — solo una cadena es linea de razon; cualquier otra
+  // cosa se descarta o las cards saldrian con un numero suelto
+  if (typeof xtra !== "string") xtra = undefined;
   const p = D.products[sku]||{}, l = (D.series[sku]||[]).slice(-1)[0],
         v = verdict(sku), inCart = CART.has(sku), pf = PWData.product(sku);
   const mc = MYCLUB ? (D.clubs[sku]||{})[MYCLUB] : null;
@@ -580,6 +643,7 @@ function favCard(sku){
           ?`<span class="tag oferta">-$${(+l[3]).toFixed(2)}</span>`:""}
         ${clubTag}</div>
       <div class="meta">${v.tip?v.tip+" · ":""}lectura ${pf.observedAt||"sin fecha"}</div>
+      ${xtra?`<div class="meta">${xtra}</div>`:""}
       <button type="button" class="det"
         onclick="openProd(${jsArg(sku)})">detalle ›</button>
     </div></article>`;

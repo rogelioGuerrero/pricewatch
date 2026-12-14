@@ -23,7 +23,12 @@ function startup(opts) {
 }
 
 test("arranque default: Inicio activo, app cableada hasta el final", () => {
-  const ctx = startup({ stored: { "pw-favs": '["111"]' } });
+  // reloj congelado al dia del dataset: con el reloj real la lectura
+  // de DEMO_D ya vencio y el asistente no clasifica nada comprable
+  const ctx = makeCtx({ stored: { "pw-favs": '["111"]' } });
+  vm.runInContext("Date.now = () => "
+    + Date.parse("2026-09-29T18:00:00Z"), ctx);
+  boot(ctx);
   const doc = ctx.__doc;
   assert.deepEqual(panesOn(doc), ["inicio"]);
   const tab = doc.querySelector('.tab[data-t="inicio"]');
@@ -34,8 +39,9 @@ test("arranque default: Inicio activo, app cableada hasta el final", () => {
   assert.equal(ctx.localStorage.getItem("pw-tab"), "inicio");
   assert.equal(ctx.__intervals.n, 1);
   assert.equal(doc.getElementById("gen").textContent, "29 sep 2026");
-  // render lleno el pane: la card del favorito existe en Inicio
-  assert.ok(doc.querySelector("#g-ini-favs .card"));
+  // render lleno el pane: el favorito vigente en buen precio cae en
+  // la seccion 'comprar' del asistente
+  assert.ok(doc.querySelector("#g-ini-buy .card"));
   // nada de red: ni fetch ni Supabase se tocaron
   assert.equal(ctx.__netCalls.length, 0);
 });
