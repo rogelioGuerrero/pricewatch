@@ -4,7 +4,7 @@
 
 // instancias echarts compartidas: la ficha reusa el chart entre
 // aperturas y los acordeones guardan su config en BARS
-let chart, chCal;
+let chart, chCal, calOpt;
 const BARS = {};
 const TABS = [
   ["inicio","Inicio", ""],
@@ -582,6 +582,17 @@ function loadCharts(){
   }).finally(() => { chartsPending = null; });
   return chartsPending;
 }
+const calWrap = document.getElementById("dcal-wrap");
+function paintCalendar(){
+  if (!calOpt || typeof echarts === "undefined") return;
+  const calEl = document.getElementById("dcal");
+  chCal = chCal || echarts.init(calEl, null, {renderer:"svg"});
+  chCal.setOption(calOpt, true);
+  chCal.resize();
+}
+calWrap.addEventListener("toggle", () => {
+  if (calWrap.open) paintCalendar();
+});
 // barras horizontales reutilizables (Movimientos y Gangas): divergentes
 // por signo o de un color; ★ = tu lista, ● = nuevo desde tu ultima
 // visita; clic abre la ficha del producto
@@ -684,7 +695,7 @@ function dealChart(list){
 window.addEventListener("resize", () => {
   Object.keys(BARS).forEach(paintBar);
   chart && chart.resize();
-  chCal && chCal.resize();
+  if (chCal && calWrap.open) chCal.resize();
 });
 let lastFocus = null;
 // la observacion va con SU fecha — jamas "hoy" sobre dato viejo
@@ -979,13 +990,11 @@ function paintProductCharts(s, dagg){
     $("#chart").style.display="none";
   }
   // calendario del periodo visible: verde = ahorro del dia (mas intenso
-  // = mas $), rojo tenue = agotado, vacio = sin chequeo ese dia
-  const calEl = document.getElementById("dcal");
+  // = mas $), gris = sin oferta, rojo tenue = agotado, vacio = sin chequeo
   if (s.length >= 3 && hayChart){
-    calEl.style.display = "block";
+    calWrap.style.display = "block";
     const mxsv = Math.max(...s.map(p=>p[3]||0));
-    chCal = chCal || echarts.init(calEl, null, {renderer:"svg"});
-    chCal.setOption({
+    calOpt = {
       calendar:{left:34,right:8,top:24,bottom:4,
         range:[s[0][0].slice(0,7), s[s.length-1][0].slice(0,7)],
         cellSize:["auto",15],
@@ -998,12 +1007,20 @@ function paintProductCharts(s, dagg){
       visualMap:{show:false,min:0,max:mxsv||1,
         inRange:{color:["#1e2a20","#34d399"]}},
       series:[{type:"heatmap",coordinateSystem:"calendar",
-        data:s.map(p=>({value:[p[0],+(p[3]||0).toFixed(2),p[2]?1:0],
-          ...(p[2]?{}:{itemStyle:{color:"#f8717140"}})}))}],
+        data:s.map(p=>{
+          const sv = +(p[3]||0).toFixed(2);
+          return {value:[p[0],sv,p[2]?1:0],
+            ...(!p[2] ? {itemStyle:{color:"#f8717140"}}
+              : sv <= 0 ? {itemStyle:{color:"#263147"}} : {})};
+        })}],
       tooltip:{formatter:p=>{ const [d,sv,st]=p.value;
         return `${d} · ${st?"":"agotado · "}${sv>0?"ahorro $"+(+sv).toFixed(2):"sin oferta"}`; }},
-    }, true); chCal.resize();
-  } else calEl.style.display = "none";
+    };
+    if (calWrap.open) paintCalendar();
+  } else {
+    calOpt = null;
+    calWrap.style.display = "none";
+  }
 }
 // clic fuera del modal (backdrop) lo cierra
 for (const d of [dlg, lgDlg, dlgNav, dlgPurchase, dlgCk, dlgRc])

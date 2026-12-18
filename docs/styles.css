@@ -99,7 +99,15 @@
            max-height:92vh; overflow-y:auto }
   dialog::backdrop { background:#000a }
   #chart { width:100%; height:300px; margin-top:10px }
-  #dcal { width:100%; height:150px; margin-top:6px }
+  #dcal { width:100%; height:150px; margin-top:4px }
+  .calkey { display:flex; gap:10px; flex-wrap:wrap; margin-top:6px;
+            color:var(--mut); font-size:11px }
+  .calkey span { display:inline-flex; align-items:center; gap:4px }
+  .calkey i { width:9px; height:9px; border-radius:2px; flex:none }
+  .calkey .k-offer { background:var(--down) }
+  .calkey .k-none { background:#263147 }
+  .calkey .k-out { background:#f8717166 }
+  .calkey .k-miss { background:var(--bg); border:1px solid var(--line) }
   .acc .accbody { padding:4px 8px; background:var(--card);
                   border:1px solid var(--line); border-top:0;
                   border-radius:0 0 10px 10px }

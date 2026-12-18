@@ -196,7 +196,16 @@
   <p class="meta" id="dtgt-err" role="alert" style="color:var(--up)"></p>
   <p class="meta" id="dbuys" style="margin-top:8px"></p>
   <div id="chart"></div>
-  <div id="dcal"></div>
+  <details id="dcal-wrap" style="display:none">
+    <summary>Patrón de ofertas y stock</summary>
+    <div class="calkey">
+      <span><i class="k-offer"></i>ahorro</span>
+      <span><i class="k-none"></i>sin oferta</span>
+      <span><i class="k-out"></i>agotado</span>
+      <span><i class="k-miss"></i>sin chequeo</span>
+    </div>
+    <div id="dcal"></div>
+  </details>
   <p class="meta" id="dnograph" style="display:none">historial disponible — gráficas no cargadas</p>
   <details id="dclubs-wrap" open><summary>Disponibilidad en clubes</summary><div id="dclubs"></div></details>
   <details id="dtable-wrap" open><summary>Historial de precios</summary><table id="dtable"></table></details>

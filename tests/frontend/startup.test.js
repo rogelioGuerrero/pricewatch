@@ -153,7 +153,8 @@ test("sin echarts + deep link ?sku: ficha abre, graficas ocultas con aviso", () 
   assert.equal(doc.getElementById("dtitle").textContent, "Prod Uno");
   // contenedores de grafica ocultos + aviso visible; tabla completa
   assert.equal(doc.getElementById("chart").style.display, "none");
-  assert.equal(doc.getElementById("dcal").style.display, "none");
+  assert.equal(doc.getElementById("dcal-wrap").style.display, "none");
+  assert.equal(doc.getElementById("dcal-wrap").open, false);
   assert.equal(doc.getElementById("dnograph").style.display, "");
   assert.match(doc.getElementById("dnograph").textContent,
     /gráficas no cargadas/);
@@ -168,6 +169,44 @@ test("con echarts el deep link inicializa la grafica de la ficha", () => {
   assert.ok(ctx.echarts.inits >= 1, "echarts.init debio correr");
   assert.equal(doc.getElementById("chart").style.display, "block");
   assert.equal(doc.getElementById("dnograph").style.display, "none");
+  assert.equal(doc.getElementById("dcal-wrap").style.display, "block");
+  assert.equal(doc.getElementById("dcal-wrap").open, false);
+});
+
+test("calendario colapsable: no instancia cerrado; al abrir pinta con leyenda real", () => {
+  const data = JSON.parse(JSON.stringify(DEMO_D));
+  data.series["111"][1][2] = 0;
+  const inits = [], options = [], resizes = [];
+  const ech = {
+    init(el) {
+      inits.push(el.id);
+      return {
+        setOption(opt) { options.push([el.id, opt]); },
+        resize() { resizes.push(el.id); },
+        on() {}, off() {},
+      };
+    },
+  };
+  const ctx = makeCtx({ data, echarts: ech });
+  boot(ctx);
+  const doc = ctx.__doc;
+  run(ctx, 'openProd("111")');
+  const wrap = doc.getElementById("dcal-wrap");
+  assert.equal(wrap.style.display, "block");
+  assert.equal(wrap.open, false);
+  assert.deepEqual(inits, ["chart"]);
+  wrap.open = true;
+  wrap._fire("toggle");
+  assert.deepEqual(inits, ["chart", "dcal"]);
+  assert.ok(resizes.includes("dcal"));
+  const cal = options.find(([id]) => id === "dcal")[1];
+  const rows = cal.series[0].data;
+  assert.equal(rows[0].itemStyle.color, "#263147",
+    "lectura sin oferta queda gris, no verde");
+  assert.equal(rows[1].itemStyle.color, "#f8717140",
+    "agotado manda aunque haya ahorro declarado");
+  assert.equal(rows[2].itemStyle, undefined,
+    "ahorro positivo usa la escala verde del visualMap");
 });
 
 test("teclado: ArrowRight/Home/End mueven foco Y activan", () => {
@@ -263,9 +302,15 @@ test("echarts perezoso: nada al arrancar; la ficha lo pide y repinta", async () 
   await tick();
   assert.equal(doc.getElementById("chart").style.display, "block");
   assert.equal(doc.getElementById("dnograph").style.display, "none");
-  // la apertura vieja NO repinto: 2 setOption = chart + calendario de
-  // la ficha vigente (si la obsoleta tambien pintara serian 4)
-  assert.equal(run(ctx, "setOpt"), 2);
+  // la apertura vieja NO repinto: 1 setOption = chart de la ficha
+  // vigente; el calendario colapsado queda pendiente de abrirse
+  assert.equal(run(ctx, "setOpt"), 1);
+  const calWrap = doc.getElementById("dcal-wrap");
+  assert.equal(calWrap.open, false);
+  calWrap.open = true;
+  calWrap._fire("toggle");
+  assert.equal(run(ctx, "setOpt"), 2,
+    "abrir el details pinta el calendario una sola vez");
 });
 
 test("los módulos evalúan completos: funciones clave quedan definidas", () => {
