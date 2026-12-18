@@ -59,17 +59,20 @@ python -m http.server -d docs 8080    # preview local del PWA (exige correr buil
   proyecto Appwrite sigue intacto solo como respaldo (no se usa)
 - Nunca guardar service keys ni tokens en el repo ni en memoria
 
-## Memoria MCP
+## Herramientas y memoria MCP
 
-Hay dos servidores de memoria (knowledge graph) disponibles:
-
-- `memory` — global (user config), preferencias del usuario y hechos
-  cross-proyecto
-- `memory-project` — solo este repo (`.devin/mcp_config.local.json`),
-  persiste en `.devin/memory.json` (gitignored)
-
-Al iniciar una sesión: `search_nodes`/`read_graph` en `memory-project` para
-recuperar contexto previo del proyecto. Al aprender algo durable (decisión de
-arquitectura, gotcha, comando no documentado): guardarlo con
-`create_entities`/`add_observations` en `memory-project`. Usar `memory` solo
-para preferencias que aplican a todos los proyectos.
+- Al iniciar, comparar los MCP de la sesión con los configurados (incluidos
+  los desactivados). Consultar las herramientas pertinentes y verificar el
+  destino antes de operar. No pedir pasos manuales si se pueden ejecutar y
+  verificar con herramientas autorizadas, MCP, CLI o scripts del proyecto.
+- Leer `mcp_usage`, `current_status`, `next_steps` y decisiones relevantes
+  con `search_nodes` o `read_graph` en `memory-project` (configuración local
+  en `.devin/mcp_config.local.json`, archivo `.devin/memory.json` de este
+  repo). Actualizar lo duradero al cerrar cada hito. No crear otro almacén
+  ni usar la memoria global para datos de PriceWatch.
+- Supabase: usar `supabase rg` y comprobar la referencia indicada en la
+  sección de migración. No sustituirlo por `supabase`. Appwrite queda solo
+  como respaldo; no usarlo en el flujo normal ni apagarlo automáticamente.
+- GitHub Actions y Pages: usar `gh` para consultar ejecuciones y logs.
+  Para verificar la PWA, usar Playwright con la vista previa local descrita
+  en Comandos. Respetar las confirmaciones necesarias para cambios externos.
